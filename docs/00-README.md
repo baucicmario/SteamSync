@@ -1,6 +1,6 @@
 # SteamSync — Project Overview
 
-SteamSync is a **Windows desktop application** (`net9.0-windows10.0.17763.0`, Avalonia UI, SQLite) that discovers installed and owned games across third-party PC launchers and custom folders, enriches metadata and artwork via Steam Store and SteamGridDB, and safely synchronizes Non-Steam shortcuts into **explicitly selected** Steam profiles.
+SteamSync is a **Windows desktop application** (`net10.0-windows10.0.17763.0`, Avalonia UI, SQLite) that discovers installed and owned games across third-party PC launchers and custom folders, enriches metadata and artwork via Steam Store and SteamGridDB, and safely synchronizes Non-Steam shortcuts into **explicitly selected** Steam profiles.
 
 ## Key Capabilities
 
@@ -13,7 +13,7 @@ SteamSync is a **Windows desktop application** (`net9.0-windows10.0.17763.0`, Av
 ## Prerequisites
 
 - Windows 10 version 1809 or newer, including Windows 11 x64
-- .NET 9 SDK / Desktop Runtime
+- .NET 10 SDK and .NET 10 runtime (10.0.16 or later 10.0 patch)
 - Local Steam installation with at least one numeric `userdata/<id>` profile
 - SteamGridDB API key (optional; required only for SteamGridDB matching and artwork downloads)
 

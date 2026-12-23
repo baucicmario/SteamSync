@@ -10,7 +10,7 @@
 - **Default limits:** Simple answers 1–3 sentences. Implementation completion ≤100 words, technical replies ≤150, reviews/investigations ≤200. Progress only when useful, one short sentence. Exceed only on request, for inherently longer deliverables or essential correctness, safety or material decisions. Never reduce investigation or verification to fit.
 - Assume project familiarity. Report changes, exceptions, decisions and relevant checks. No request/history recaps, architecture summaries, repeated findings, step narration, tutorials, introductions, repeated sections, file inventories, large snippets, raw logs, agent dumps, internal reasoning or unsolicited follow-ups. Write requested substantial documentation directly to authorized files.
 
-**SteamSync** is a Windows desktop app (`net9.0-windows10.0.17763.0`, Avalonia `12.1.1`, SQLite v2) discovering games across 7 launchers (Epic, GOG, Ubisoft, EA, Battle.net, Rockstar, Xbox) + custom folders, fetching Steam Store/SteamGridDB metadata, and syncing Non-Steam shortcuts into **explicitly selected** Steam profiles.
+**SteamSync** is a Windows desktop app (`net10.0-windows10.0.17763.0`, Avalonia `12.1.1`, SQLite v2) discovering games across 7 launchers (Epic, GOG, Ubisoft, EA, Battle.net, Rockstar, Xbox) + custom folders, fetching Steam Store/SteamGridDB metadata, and syncing Non-Steam shortcuts into **explicitly selected** Steam profiles.
 
 Solution: `SteamSync.sln` → `src/SteamSync.Core` (engine), `src/SteamSync.UI` (Avalonia MVVM), `tests/SteamSync.Core.Tests` (isolated xUnit).
 

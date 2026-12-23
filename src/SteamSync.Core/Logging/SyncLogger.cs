@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Threading.Channels;
 
 namespace SteamSync.Core.Logging;
 
@@ -7,12 +8,14 @@ namespace SteamSync.Core.Logging;
 /// Maintains an in-memory log buffer (ObservableCollection for UI binding)
 /// and simultaneously writes to a log file on disk.
 /// </summary>
-public class SyncLogger
+public class SyncLogger : IAsyncDisposable
 {
     private readonly object _lock = new();
     private readonly List<string> _logLines = new();
-    private readonly string? _logFilePath;
-    private readonly Action<string>? _uiDispatcher;
+    private readonly Action<Action>? _post;
+    private readonly Channel<string>? _fileQueue;
+    private readonly Task _writer = Task.CompletedTask;
+    private int _skipped;
 
     /// <summary>
     /// Observable log lines for UI binding. Must be updated on the UI thread.
@@ -33,32 +36,55 @@ public class SyncLogger
         }
     }
 
-    public SyncLogger(bool writeToDisk) : this(null, writeToDisk) { }
+    /// <param name="writeToDisk">Only the desktop session opts into file logging.</param>
+    /// <param name="post">Nonblocking FIFO post to the UI thread, for both add and clear.</param>
+    public SyncLogger(bool writeToDisk = false, Action<Action>? post = null)
+        : this(post, writeToDisk ? OpenSessionLog : null) { }
 
-    /// <summary>
-    /// Creates a new SyncLogger.
-    /// </summary>
-    /// <param name="uiDispatcher">Optional callback to marshal log additions to the UI thread.</param>
-    public SyncLogger(Action<string>? uiDispatcher = null, bool writeToDisk = true)
+    internal SyncLogger(Action<Action>? post, Func<TextWriter>? openWriter)
     {
-        _uiDispatcher = uiDispatcher;
+        _post = post;
+        if (openWriter == null) return;
+        _fileQueue = Channel.CreateBounded<string>(new BoundedChannelOptions(5000) { SingleReader = true });
+        _writer = Task.Run(() => WriteLogAsync(openWriter, _fileQueue.Reader));
+        Log("=== SteamSync Session Started ===");
+    }
 
-        if (!writeToDisk) return;
-
+    private static TextWriter OpenSessionLog()
+    {
         var appData = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "SteamSync");
         Directory.CreateDirectory(appData);
-        _logFilePath = Path.Combine(appData, "steamsync.log");
+        return new StreamWriter(Path.Combine(appData, "steamsync.log"), append: false);
+    }
 
-        // Truncate old log at session start
+    private async Task WriteLogAsync(Func<TextWriter> openWriter, ChannelReader<string> reader)
+    {
         try
         {
-            File.WriteAllText(_logFilePath, string.Empty);
+            using var output = openWriter();
+            while (await reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                for (int i = 0; i < 256 && reader.TryRead(out var line); i++)
+                    output.WriteLine(line);
+                var skipped = Interlocked.Exchange(ref _skipped, 0);
+                if (skipped > 0) output.WriteLine($"[Logger] File queue full. Skipped {skipped} lines.");
+                output.Flush();
+            }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _fileQueue!.Writer.TryComplete();
+            while (reader.TryRead(out _)) { }
+            Log("Logger", $"File logging unavailable. {ex.Message}");
+        }
+    }
 
-        Log("=== SteamSync Session Started ===");
+    public ValueTask DisposeAsync()
+    {
+        _fileQueue?.Writer.TryComplete();
+        return new ValueTask(_writer);
     }
 
     /// <summary>
@@ -72,26 +98,16 @@ public class SyncLogger
         {
             if (_logLines.Count >= 5000) _logLines.RemoveRange(0, 500);
             _logLines.Add(line);
-            if (_logFilePath != null)
-            {
-                try { File.AppendAllText(_logFilePath, line + Environment.NewLine); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-
-        // Update observable collection (UI thread)
-        if (_uiDispatcher != null)
-        {
-            _uiDispatcher(line);
-        }
-        else
-        {
-            lock (_lock)
+            if (_fileQueue != null && !_fileQueue.Writer.TryWrite(line))
+                Interlocked.Increment(ref _skipped);
+            // Post while serialized so Clear cannot overtake earlier lines.
+            void AddLine()
             {
                 if (LogLines.Count >= 300) LogLines.RemoveAt(0);
                 LogLines.Add(line);
             }
+            if (_post == null) AddLine();
+            else _post(AddLine);
         }
 
         System.Diagnostics.Debug.WriteLine(line);
@@ -122,7 +138,8 @@ public class SyncLogger
         lock (_lock)
         {
             _logLines.Clear();
+            if (_post == null) LogLines.Clear();
+            else _post(LogLines.Clear);
         }
-        LogLines.Clear();
     }
 }

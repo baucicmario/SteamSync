@@ -21,16 +21,16 @@
 | `V2-DATA-008` | Reserve deleted IDs, require valid actions before unhiding, track generated VR tags and advance LastSynced only for changed shortcuts synced to all selected profiles. |
 | `V2-DATA-009` | Guard Steam/settings cleanup, validate roots and reject stale settings revisions. Artwork cleanup stays with Stage 3. |
 
-## Stage 2 — Security, Runtime & Logger (`AWAITING_APPROVAL` | High)
-- **Deps:** `OQ-002` (`.NET 10 LTS`), `OQ-003` (`DataGrid`), `OQ-007` (build-target/pin rationale)
-- **Scope:** `*.csproj`, `Directory.Build.targets`, `src/SteamSync.Core/Logging/`, `src/SteamSync.Core/Steam/SteamProcessManager.cs`, `tests/SteamSync.Core.Tests/`
-- **Gate:** `dotnet list package --vulnerable --include-transitive` clean + build/tests + UI launch check.
-| ID | Summary |
+## Stage 2 — Security, Runtime & Logger (`COMPLETE` | High)
+- **Scope:** Approved runtime and dependency changes ([DEC-007](decisions.md)), Core logging and Steam process handling, UI integration and tests. No build target edits.
+- **Gate:** Clean NuGet audit, Release build and isolated UI startup passed. Interactive verification remains with the owner.
+
+| ID | Outcome |
 |---|---|
-| `V2-SEC-002` | `11` direct (`ImageSharp 4.1.0`, `System.Text.Json 10.0.11`, `YamlDotNet 18.1.0`) + `1` transitive (`SQLitePCLRaw.lib.e_sqlite3 2.1.10`) advisories; `.NET 9.0` EOL (`2026-11-10`) |
-| `V2-UI-001` | Major mismatch: `Avalonia 12.1.1` vs `Avalonia.Controls.DataGrid 11.0.6` |
-| `V2-UI-002` | `SyncLogger.Clear()` mutates UI-bound `ObservableCollection` off-thread; sync disk write under lock |
-| `V2-BUG-001` | `SteamProcessManager` elevated/inaccessible `steam.exe`, canonical path match, `StopAsync` error masking |
+| `V2-SEC-002` | .NET 10.0.16 minimum, framework JSON, ImageSharp 4.1.4, YamlDotNet 18.1.2, Microsoft.Data.Sqlite 10.0.16 and transitive SQLitePCLRaw 2.1.14. |
+| `V2-UI-001` | Removed unused DataGrid dependency and Fluent style include. App theme, window and views initialize without desktop lifetime. |
+| `V2-UI-002` | One ordered UI dispatch path for add/clear. Opt-in file logging batches writes off the caller thread and drains on shutdown. A full 5,000-line queue counts skipped disk lines. |
+| `V2-BUG-001` | Verify executable paths via Windows file handles, refuse uncertain writes and report shutdown failures ahead of restart diagnostics. |
 
 ## Stage 3 — Artwork, Fallback & Matching (`AWAITING_APPROVAL` | High)
 - **Scope:** `src/SteamSync.Core/Artwork/`, `src/SteamSync.Core/Utilities/`, `tests/SteamSync.Core.Tests/`

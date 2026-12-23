@@ -2,7 +2,7 @@
 
 ## Reproduce the current run
 
-Use the repository root in Windows PowerShell with the .NET 9 SDK. Build first. The isolated test uses temporary Steam profiles, databases and caches. It supplies a fake Steam process, an in-memory logger and a synthetic detector and HTTP handler. No account, key or installed game is required.
+Use the repository root in Windows PowerShell with the .NET 10 SDK. Build first. The isolated test uses temporary Steam profiles, databases and caches. It supplies a fake Steam process, an in-memory logger and a synthetic detector and HTTP handler. No account, key or installed game is required.
 
 ```powershell
 dotnet build SteamSync.sln -c Release

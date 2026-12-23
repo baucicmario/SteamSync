@@ -1,6 +1,6 @@
 # `tests/SteamSync.Core.Tests` — Component Context
 
-> `net9.0-windows10.0.17763.0` | xUnit `2.9.2` | Uses `SteamSync.Core` & `SteamSync.UI`. Rules: [../../AGENTS.md](../../AGENTS.md).
+> `net10.0-windows10.0.17763.0` | xUnit `2.9.2` | Uses `SteamSync.Core` & `SteamSync.UI`. Rules: [../../AGENTS.md](../../AGENTS.md).
 
 ## Isolation Rules (Mandatory)
 
@@ -8,7 +8,7 @@
 - Always pass `new SyncLogger(false)` (in-memory).
 - Fake `HttpMessageHandler` and `ISteamProcess` only — zero real HTTP, Steam installs, or processes.
 
-## File Index (26 `.cs` files)
+## File Index (27 `.cs` files)
 
 | Area | Files |
 |---|---|
@@ -17,7 +17,7 @@
 | Steam VDF & profiles | `SteamProfileTests.cs`, `ShortcutsVdfTests.cs`, `AppIdGeneratorTests.cs`, `SteamInjectorServiceTests.cs` |
 | Media, VR & Fix Match | `MediaServiceTests.cs`, `ArtworkManagerTests.cs` |
 | Detection & titles | `DiscoveryRegressionTests.cs`, `CustomFolderScannerTests.cs`, `GameDetectionServiceTests.cs`, `TitleSanitizerTests.cs`, `BattleNetDetectorTests.cs`, `EaAppDetectorTests.cs`, `EpicGamesDetectorTests.cs`, `GogDetectorTests.cs`, `RockstarDetectorTests.cs`, `UbisoftDetectorTests.cs`, `XboxDetectorTests.cs` |
-| UI ViewModels | `EditGameViewModelTests.cs` |
+| UI ViewModels, isolated XAML startup and logging | `EditGameViewModelTests.cs`, `RuntimeTests.cs` (in-memory writers only) |
 | Deferred legacy (`OQ-001`) | `EaExecutableGeneratorTests.cs`, `GogExecutableGeneratorTests.cs`, `UbisoftExecutableGeneratorTests.cs` |
 
 ## Commands (PowerShell)

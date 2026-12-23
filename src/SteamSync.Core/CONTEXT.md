@@ -1,6 +1,6 @@
 # `src/SteamSync.Core` — Component Context
 
-> `net9.0-windows10.0.17763.0` | Used by `SteamSync.UI`, `SteamSync.Core.Tests`. Rules: [../../AGENTS.md](../../AGENTS.md).
+> `net10.0-windows10.0.17763.0` | Used by `SteamSync.UI`, `SteamSync.Core.Tests`. Rules: [../../AGENTS.md](../../AGENTS.md).
 
 Core engine: discovery, SQLite v2, settings, media/artwork cache, binary `shortcuts.vdf`, AppIDs, Steam process control, logging.
 

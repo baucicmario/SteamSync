@@ -1,6 +1,6 @@
 # `src/SteamSync.UI` — Component Context
 
-> `net9.0-windows10.0.17763.0` (`WinExe`) | Avalonia `12.1.1` + `CommunityToolkit.Mvvm` `8.4.2` | Uses `SteamSync.Core`. Rules: [../../AGENTS.md](../../AGENTS.md).
+> `net10.0-windows10.0.17763.0` (`WinExe`) | Avalonia `12.1.1` + `CommunityToolkit.Mvvm` `8.4.2` | Uses `SteamSync.Core`. Rules: [../../AGENTS.md](../../AGENTS.md).
 
 | Path | Responsibility | View / Tests |
 |---|---|---|
@@ -17,7 +17,7 @@
 
 - Keep DB/scan/HTTP/sync I/O off the UI thread with cancellation.
 - Mutate only each view's owned `SettingsStore` fields (no cross-view overwrite).
-- **Package caution (`OQ-003`):** `Avalonia.Controls.DataGrid 11.0.6` mismatches `Avalonia 12.1.1` (`V2-UI-001`) — do not change without approval.
+- **Logging** — `MainViewModel` opts into disk logging, posts all UI updates through the dispatcher and drains the writer on shutdown.
 - Update paired `.axaml` whenever changing bound ViewModel property names.
-- Known pending items (`_ai/tasks.md`): `V2-UI-002` (`SyncLogger.Clear()` thread safety), `V2-UI-003` (`EditGameViewModel` in-place mutation), `V2-UI-004` (`FixMatchViewModel`/`MainWindow.OnClosing`).
+- Known pending items (`_ai/tasks.md`): `V2-UI-003` (`EditGameViewModel` in-place mutation), `V2-UI-004` (`FixMatchViewModel`/`MainWindow.OnClosing`).
 - Automated tests are headless — mark live UI/DPI/popup checks `NOT_VERIFIED`.

@@ -30,6 +30,9 @@
 ### DEC-006 — Local task continuity
 - **2026-12-23 · APPROVED by owner.** Keep one ignored, client-independent [working snapshot](workflows/session.md#snapshot) separate from durable ICM records. Primary checkpoint maintenance alone is allowed in read-only reviews unless all writes are forbidden. Optional workers inherit scope and cannot approve or coordinate work.
 
+### DEC-007 — Stage 2 runtime and package baseline
+- **2026-12-23 · APPROVED by owner.** Move Core, UI and tests to .NET 10 LTS while retaining the Windows target. Remove unused DataGrid and its theme. The UI and tests require Microsoft.NETCore.App 10.0.16 or a later 10.0 patch for [the JSON fix](https://github.com/advisories/GHSA-jhxf-6qff-p2jg). Set the floor on that framework only to avoid overriding the Windows SDK reference. Keep the existing build target unchanged.
+
 ## OBSERVED — Existing Product Architecture Choices
 
 - **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.
@@ -42,5 +45,5 @@
 - **Separate source identity vs. display metadata & overrides:** `SourcePlatform` + `SourceId` + `SourceScope` + `SourceTitle` remain decoupled from `Title`, `ManualMatchId`, `OfficialSteamAppId`, `ManualVR`, and `SteamAppId`. *Evidence:* `src/SteamSync.Core/Data/SteamSyncDbContext.cs`, `src/SteamSync.Core/Models/DetectedGame.cs`, `docs/01-BIG-PICTURE.md`.
 - **SQLite `PRAGMA user_version = 2`:** Transactional migrations; future schema versions above 2 fail closed. *Evidence:* `src/SteamSync.Core/Data/SteamSyncDbContext.cs`, `docs/01-BIG-PICTURE.md`.
 - **Shared media originals & SHA-256 ownership index:** `MediaService` + `ArtworkIndex` (`media-index.json`) download originals once across profiles and avoid overwriting user-edited or pre-existing Steam artwork. *Evidence:* `src/SteamSync.Core/Artwork/`, `docs/01-BIG-PICTURE.md`.
-- **In-process Windows Xbox package enumeration:** Targets `net9.0-windows10.0.17763.0` to use `PackageManager` instead of PowerShell. *Evidence:* `*.csproj`, `src/SteamSync.Core/Detection/XboxDetector.cs`, `docs/01-BIG-PICTURE.md`.
+- **In-process Windows Xbox package enumeration:** Targets `net10.0-windows10.0.17763.0` to use `PackageManager` instead of PowerShell. *Evidence:* `*.csproj`, `src/SteamSync.Core/Detection/XboxDetector.cs`, `docs/01-BIG-PICTURE.md`.
 - **Deferred legacy Roslyn executable generators:** Six `*ExecutableGenerator.cs` files remain in `src/SteamSync.Core/Steam/` outside the sync path pending `OQ-001`. *Evidence:* search across `src/` shows no references outside themselves and `*ExecutableGeneratorTests.cs`.

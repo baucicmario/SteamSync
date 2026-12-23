@@ -2,7 +2,7 @@
 
 > **AI agents:** Read [CONTEXT.md](CONTEXT.md) before editing anything here (module map, invariants, deferred legacy code, paired tests, and verification commands). Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-Core .NET class library (`net9.0-windows10.0.17763.0`) implementing game discovery, SQLite persistence, artwork/media caching, Steam shortcut injection, and logging for SteamSync.
+Core .NET class library (`net10.0-windows10.0.17763.0`) implementing game discovery, SQLite persistence, artwork/media caching, Steam shortcut injection, and logging for SteamSync.
 
 ## Folder Map
 

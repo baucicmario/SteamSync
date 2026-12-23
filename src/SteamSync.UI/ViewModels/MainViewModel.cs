@@ -17,23 +17,7 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel()
     {
-        // Create the centralized logger with Avalonia UI dispatcher
-        SyncLogger? loggerRef = null;
-        loggerRef = new SyncLogger(line =>
-        {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (loggerRef != null)
-                {
-                    loggerRef.LogLines.Add(line);
-                    if (loggerRef.LogLines.Count > 300)
-                    {
-                        loggerRef.LogLines.RemoveAt(0);
-                    }
-                }
-            });
-        });
-        var logger = loggerRef;
+        var logger = new SyncLogger(writeToDisk: true, post: action => Avalonia.Threading.Dispatcher.UIThread.Post(action));
 
         var settings = new SettingsStore(AppSettings.GetSettingsFilePath());
         _settingsViewModel = new SettingsViewModel(settings);
@@ -42,7 +26,11 @@ public partial class MainViewModel : ViewModelBase
         _ = _gameListViewModel.LoadAsync();
     }
 
-    public Task ShutdownAsync() => _gameListViewModel.ShutdownAsync();
+    public async Task ShutdownAsync()
+    {
+        try { await _gameListViewModel.ShutdownAsync(); }
+        finally { await _gameListViewModel.Logger.DisposeAsync(); }
+    }
 
     [RelayCommand]
     private void NavigateToGames() => CurrentPage = _gameListViewModel;

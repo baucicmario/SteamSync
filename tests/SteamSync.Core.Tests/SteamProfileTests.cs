@@ -25,6 +25,53 @@ public sealed class SteamProfileTests : IDisposable
     public void Dispose() => _root.Delete(true);
 
     [Fact]
+    public void ProcessIdentityResolvesAlternatePathsAndRejectsUnreadableCandidates()
+    {
+        var image = Path.Combine(_root.FullName, "éxample.exe");
+        File.WriteAllText(image, "synthetic");
+        var alternate = Path.Combine(_root.FullName, "userdata", "..", "éxample.exe");
+        Assert.True(SteamProcessManager.MatchesTarget(() => false, () => alternate, image));
+        var other = Path.Combine(_root.FullName, "userdata", "éxample.exe");
+        File.WriteAllText(other, "different");
+        Assert.False(SteamProcessManager.MatchesTarget(() => false, () => other, image));
+        Assert.Throws<FileNotFoundException>(() =>
+            SteamProcessManager.MatchesTarget(() => false, () => image + ".missing", image));
+        var denied = new System.ComponentModel.Win32Exception(5);
+        Assert.Same(denied, Assert.Throws<System.ComponentModel.Win32Exception>(() =>
+            SteamProcessManager.MatchesTarget(() => throw denied, () => image, image)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeniedInspectionFailsClosedBeforeWriting(bool force)
+    {
+        _client.OnCheck = () => throw new System.ComponentModel.Win32Exception(5);
+        var result = force ? await _injector.ForceSyncAsync([Game()], ["1"], true)
+            : await _injector.SyncAsync([Game()], ["1"], true);
+        Assert.Contains("Close Steam manually", Assert.Single(result.Errors));
+        Assert.Equal(0, _client.Launches);
+        Assert.False(File.Exists(Vdf()));
+        Assert.False(File.Exists(Vdf() + ".steamsync.pending"));
+    }
+
+    [Fact]
+    public async Task FailedShutdownAndRestartCheckKeepOriginalErrorFirst()
+    {
+        _client.Running = true;
+        _client.AfterStop = () =>
+        {
+            _client.OnCheck = () => throw new InvalidOperationException("secondary failure");
+            throw new InvalidOperationException("primary failure");
+        };
+        var result = await _injector.ForceSyncAsync([Game()], ["1"], true);
+        Assert.Collection(result.Errors, first => Assert.Contains("primary failure", first),
+            second => Assert.Contains("secondary failure", second));
+        Assert.False(File.Exists(Vdf()));
+        Assert.Equal(0, _client.Launches);
+    }
+
+    [Fact]
     public void ShutdownRaceIgnoresOnlyConfirmedExits()
     {
         var partial = new System.ComponentModel.Win32Exception(299);

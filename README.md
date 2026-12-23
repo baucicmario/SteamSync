@@ -1,6 +1,6 @@
 # SteamSync
 
-[![.NET 9.0](https://img.shields.io/badge/.NET-9.0--windows-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET 10.0](https://img.shields.io/badge/.NET-10.0--windows-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 [![Avalonia UI](https://img.shields.io/badge/UI-Avalonia%2012.1-8B5CF6?style=flat-square)](https://avaloniaui.net/)
 [![C# 13](https://img.shields.io/badge/Language-C%23%2013-239120?style=flat-square&logo=csharp)](https://docs.microsoft.com/en-us/dotnet/csharp/)
 [![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite)](https://www.sqlite.org/)
@@ -193,7 +193,7 @@ SteamSync/
 
 ### Prerequisites
 - **Operating System:** Windows 10 version 1809 (build 17763) or newer, including Windows 11 (64-bit).
-- **Runtime:** [.NET 9.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0) for a framework-dependent build, or the .NET 9 SDK for development.
+- **Runtime** — Install the [x64 .NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0), version 10.0.16 or a later 10.0 patch. Development also requires the .NET 10 SDK.
 - **Steam:** A local installation of the Steam desktop client.
 - **SteamGridDB API Key (Optional but Recommended):** Obtain a free API key from [SteamGridDB Preferences](https://www.steamgriddb.com/profile/preferences/api).
 
@@ -206,7 +206,7 @@ SteamSync/
 
 ### Building from Source
 
-Clone the repository and build using the .NET 9 CLI:
+Build from the repository root with the .NET 10 CLI.
 
 ```powershell
 # Restore dependencies and build the entire solution

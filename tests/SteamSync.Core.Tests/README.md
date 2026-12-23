@@ -2,7 +2,7 @@
 
 > **AI agents:** Read [CONTEXT.md](CONTEXT.md) for the mandatory isolation rules, full 26-file test index, and benchmark commands. Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-Isolated xUnit suite (`net9.0-windows10.0.17763.0`) covering `src/SteamSync.Core` and ViewModel/workflow behavior in `src/SteamSync.UI`.
+Isolated xUnit suite (`net10.0-windows10.0.17763.0`) covering `src/SteamSync.Core` and ViewModel/workflow behavior in `src/SteamSync.UI`.
 
 ## Quick Run (Windows PowerShell)
 

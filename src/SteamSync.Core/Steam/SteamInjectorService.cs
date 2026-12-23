@@ -1,5 +1,6 @@
 using SteamSync.Core.Logging;
 using SteamSync.Core.Models;
+using System.ComponentModel;
 
 namespace SteamSync.Core.Steam;
 
@@ -43,12 +44,22 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
 
         var steam = process ?? new SteamProcessManager(root);
         token.ThrowIfCancellationRequested();
-        bool restart = force && steam.IsRunning();
+        bool restart = false;
         try
         {
-            if (restart && !await steam.StopAsync(_logger))
+            try
             {
-                result.Errors.Add("Could not stop Steam. Close it manually before syncing.");
+                restart = force && steam.IsRunning();
+                if (restart && !await steam.StopAsync(_logger))
+                {
+                    result.Errors.Add("Could not stop Steam. Close it manually before syncing.");
+                    return result;
+                }
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                result.Errors.Add(ProcessError(ex));
+                _logger.LogError("ForceSync", result.Errors[^1]);
                 return result;
             }
 
@@ -72,7 +83,8 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    result.Errors.Add($"Steam profile {id}: {ex.Message}");
+                    var message = ex is Win32Exception ? ProcessError(ex) : ex.Message;
+                    result.Errors.Add($"Steam profile {id}: {message}");
                     _logger.LogError("Sync", $"Profile {id} skipped", ex);
                 }
             }
@@ -101,6 +113,11 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
             }
         }
     }, token);
+
+    private static string ProcessError(Exception ex) =>
+        ex is Win32Exception { NativeErrorCode: 5 } or UnauthorizedAccessException
+            ? "Steam access denied. Close Steam manually, including elevated sessions, then retry."
+            : $"Could not verify or stop Steam. Close it manually and retry. {ex.Message}";
 }
 
 public sealed class SyncResult

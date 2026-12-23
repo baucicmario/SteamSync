@@ -8,7 +8,7 @@
 
 | Project | Output | Purpose |
 |---|---|---|
-| [SteamSync.Core](SteamSync.Core/README.md) | Class library (`net9.0-windows10.0.17763.0`) | Game detection, persistence, media/artwork caching, Steam VDF injection, logging |
-| [SteamSync.UI](SteamSync.UI/README.md) | Windows desktop app (`WinExe`, `net9.0-windows10.0.17763.0`) | Avalonia MVVM UI for library browsing, settings, Edit Game, Fix Match, and sync |
+| [SteamSync.Core](SteamSync.Core/README.md) | Class library (`net10.0-windows10.0.17763.0`) | Game detection, persistence, media/artwork caching, Steam VDF injection, logging |
+| [SteamSync.UI](SteamSync.UI/README.md) | Windows desktop app (`WinExe`, `net10.0-windows10.0.17763.0`) | Avalonia MVVM UI for library browsing, settings, Edit Game, Fix Match, and sync |
 
 Tests live in [../tests/SteamSync.Core.Tests](../tests/SteamSync.Core.Tests/README.md).

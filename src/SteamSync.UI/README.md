@@ -2,7 +2,7 @@
 
 > **AI agents:** Read [CONTEXT.md](CONTEXT.md) before editing anything here (MVVM map, `SettingsStore` ownership, Avalonia package caution, and verification commands). Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-Windows desktop application (`WinExe`, `net9.0-windows10.0.17763.0`) built with Avalonia UI `12.1.1` (Fluent theme) and `CommunityToolkit.Mvvm` `8.4.2`.
+Windows desktop application (`WinExe`, `net10.0-windows10.0.17763.0`) built with Avalonia UI `12.1.1` (Fluent theme) and `CommunityToolkit.Mvvm` `8.4.2`.
 
 ## Structure
 
