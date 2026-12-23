@@ -1,0 +1,330 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using SteamSync.Core.Models;
+using static SteamSync.Core.Steam.SteamInjectorService;
+
+namespace SteamSync.Core.Steam;
+
+/// <summary>One read/merge/write transaction for a single Steam profile.</summary>
+internal sealed class ShortcutProfile(string path)
+{
+    internal sealed class Changes
+    {
+        public Dictionary<uint, uint> Ids { get; } = [];
+        public List<string> Errors { get; } = [];
+        public List<string> Warnings { get; } = [];
+        public HashSet<uint> ChangedAppIds { get; } = [];
+        public int Added, Updated;
+        public bool Written;
+    }
+
+    // Remember the values supplied by SteamSync, so external edits win on the next scan.
+    private sealed record PlayCommand(string Exe, string StartDir, string Arguments);
+    private sealed record Entry(string? Source = null, bool HiddenByUs = false, string? Title = null,
+        string? Exe = null, string? StartDir = null, string? Arguments = null, uint? Vr = null, PlayCommand? CustomPlay = null);
+
+    private sealed record Journal(string Before, string After, Dictionary<uint, Entry> Entries);
+    private readonly string _state = path + ".steamsync.json";
+    private readonly string _pending = path + ".steamsync.pending";
+    private readonly Changes _changes = new();
+    private Dictionary<uint, Entry> _entries = [];
+    private bool _stateChanged;
+
+    public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam, CancellationToken token)
+    {
+        // Serialize cooperating instances without creating lock files on every warm sync.
+        string key = Fingerprint(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
+        using var mutex = new Mutex(false, "SteamSync-" + key);
+        try
+        {
+            if (!mutex.WaitOne(0)) throw new IOException("Another sync is writing this profile.");
+        }
+        catch (AbandonedMutexException) { /* Acquired. Recover the previous transaction below. */ }
+
+        try
+        {
+            var before = ShortcutsVdfWriter.ReadExisting(path);
+            if (before == null && (File.Exists(path + ".bak") || File.Exists(_state)))
+                throw new IOException("Missing shortcuts.vdf. Inspect and restore your backup before syncing.");
+            var shortcuts = before == null ? [] : ShortcutsVdfParser.Parse(before);
+            _entries = Recover(before);
+            Merge(shortcuts, games, includeUninstalled, token);
+            token.ThrowIfCancellationRequested();
+
+            var changed = _changes.Added != 0 || _changes.Updated != 0;
+            if (!changed && !_stateChanged) return _changes;
+            var after = changed ? ShortcutsVdfWriter.Serialize(shortcuts) : before;
+            changed = after != null && !after.AsSpan().SequenceEqual(before);
+            if (changed && steam.IsRunning())
+                throw new IOException("Close Steam before changing shortcuts, or choose Force Sync.");
+
+            var journal = new Journal(Fingerprint(before), Fingerprint(after), _entries);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temp = _pending + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                ShortcutsVdfWriter.WriteDurable(temp, JsonSerializer.SerializeToUtf8Bytes(journal));
+                File.Move(temp, _pending);
+            }
+            finally { File.Delete(temp); }
+
+            // Do not observe cancellation between preparing the journal and committing both files.
+            if (changed) ShortcutsVdfWriter.Replace(path, before, after!);
+            File.Move(_pending, _state, overwrite: true);
+            _changes.Written = changed;
+            return _changes;
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    private static string Fingerprint(byte[]? bytes) =>
+        bytes == null ? "missing" : Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static Journal? ReadJournal(string file)
+    {
+        var bytes = ShortcutsVdfWriter.ReadExisting(file);
+        if (bytes == null) return null;
+        var journal = JsonSerializer.Deserialize<Journal>(bytes);
+        if (journal?.Entries == null || journal.Entries.Values.Any(e => e == null))
+            throw new InvalidDataException("Invalid SteamSync profile state. Restore it before syncing.");
+        return journal;
+    }
+
+    private Dictionary<uint, Entry> Recover(byte[]? current)
+    {
+        if (ReadJournal(_pending) is { } pending)
+        {
+            var fingerprint = Fingerprint(current);
+            if (fingerprint == pending.After) File.Move(_pending, _state, overwrite: true);
+            else if (fingerprint == pending.Before) File.Delete(_pending);
+            else throw new IOException("Steam changed shortcuts.vdf during an interrupted sync. Review the backup and pending journal.");
+        }
+        return ReadJournal(_state)?.Entries ?? [];
+    }
+
+    private void Save(uint id, Entry entry)
+    {
+        if (_entries.GetValueOrDefault(id) == entry) return;
+        _entries[id] = entry;
+        _stateChanged = true;
+    }
+
+    private void Merge(List<SteamShortcut> shortcuts, IReadOnlyList<DetectedGame> games, bool includeUninstalled, CancellationToken token)
+    {
+        var byId = shortcuts.ToLookup(s => s.AppId);
+        var candidates = games.ToLookup(g => g.SteamAppId != 0 || string.IsNullOrWhiteSpace(g.ExePath)
+            ? g.SteamAppId : AppIdGenerator.GenerateShortcutAppId(g.ExePath, g.Title));
+        var known = _entries.Where(kv => kv.Value.Source != null && byId.Contains(kv.Key))
+            .ToLookup(kv => kv.Value.Source!, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
+        var legacy = shortcuts.Where(s => s.IsManagedBySteamSync && _entries.GetValueOrDefault(s.AppId)?.Source == null)
+            .ToLookup(s => s.AppName, StringComparer.OrdinalIgnoreCase);
+        var titles = games.SelectMany(g => Titles(g).Select(title => (title, game: g)))
+            .ToLookup(pair => pair.title, pair => pair.game, StringComparer.OrdinalIgnoreCase);
+        var accountedFor = new HashSet<uint>();
+
+        foreach (var group in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            uint id = group.Key;
+            var game = group.First();
+            bool eligible = game.IsSelected && (game.IsInstalled || includeUninstalled && game.IsOwned);
+            if (id == 0)
+            {
+                foreach (var missing in group.Where(g => g.IsSelected && (g.IsInstalled || includeUninstalled && g.IsOwned)))
+                    _changes.Warnings.Add($"No launch action for {missing.Title}.");
+                continue;
+            }
+
+            var platform = string.IsNullOrEmpty(game.SourcePlatform) ? game.Platform : game.SourcePlatform;
+            var source = string.IsNullOrEmpty(game.SourceId) ? null : platform + ":" + game.SourceId;
+            uint requested = id;
+            if (source != null && known.Contains(source))
+            {
+                if (known[source].Count() != 1)
+                {
+                    _changes.Errors.Add($"Multiple Steam shortcuts are recorded for {game.Title}. Resolve the duplicate before syncing.");
+                    continue;
+                }
+                id = known[source].Single();
+            }
+            else if (!byId.Contains(id) && source != null)
+            {
+                // Earlier versions recalculated the ID from the install command, independently of
+                // the database. Never adopt another target based solely on a title.
+                var options = Titles(game).SelectMany(t => legacy[t]).ToList();
+                if (options.Count != 0)
+                {
+                    if (options.Count != 1 || titles[options[0].AppName].Count() != 1 ||
+                        options[0].AppId == 0 || candidates.Contains(options[0].AppId) ||
+                        !MatchesLegacyTarget(options[0], game, platform))
+                    {
+                        if (eligible) _changes.Errors.Add($"Ambiguous legacy shortcut for {game.Title}. Check its target and SteamSync tag in Steam before retrying.");
+                        continue;
+                    }
+                    id = options[0].AppId;
+                }
+            }
+
+            var matches = byId[id];
+            var existing = matches.FirstOrDefault();
+            var previous = _entries.GetValueOrDefault(id);
+
+            if (!accountedFor.Add(id) || group.Count() > 1 || matches.Count() > 1 || existing is { IsManagedBySteamSync: false } ||
+                (previous?.Source != null && source != null && !string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (group.Any(g => g.IsSelected) || existing?.IsManagedBySteamSync == true)
+                    _changes.Errors.Add($"Shortcut ID {id} is ambiguous or already in use. Left unchanged.");
+                continue;
+            }
+
+            if (existing != null && !includeUninstalled && !game.IsInstalled)
+            {
+                Hide(existing, previous ?? new Entry(source));
+                continue;
+            }
+            if (!eligible) continue;
+
+            if (string.IsNullOrWhiteSpace(game.ExePath))
+            {
+                if (existing != null && previous?.HiddenByUs == true)
+                {
+                    if (existing.IsHidden) { existing.IsHidden = false; _changes.Updated++; }
+                    Save(id, previous with { HiddenByUs = false });
+                }
+                _changes.Warnings.Add($"No launch action for {game.Title}.");
+                continue;
+            }
+
+            var shortcut = existing ?? new SteamShortcut { AppId = id, Icon = game.IconPath ?? "", Tags = [SteamSyncTag] };
+            bool updated = Apply(shortcut, game, source, existing == null ? null : previous, existing == null);
+            if (existing == null) { shortcuts.Add(shortcut); _changes.Added++; }
+            else if (updated) _changes.Updated++;
+            if (existing == null || updated) _changes.ChangedAppIds.Add(requested);
+            _changes.Ids.Add(requested, id);
+        }
+
+        // Legacy uninstalled entries can outlive a disabled source or a library database reset.
+        if (!includeUninstalled)
+        {
+            foreach (var sc in shortcuts)
+            {
+                if (sc.AppId != 0 && !accountedFor.Contains(sc.AppId) && byId[sc.AppId].Count() == 1 &&
+                    sc.IsManagedBySteamSync && (sc.Tags.Contains(UninstalledTag) || sc.Tags.Contains("Installing")) &&
+                    !sc.Tags.Contains(InstalledTag))
+                    Hide(sc, _entries.GetValueOrDefault(sc.AppId));
+            }
+        }
+    }
+
+    private static IEnumerable<string> Titles(DetectedGame game)
+    {
+        yield return game.Title;
+        if (game.SourceTitle.Length > 0 && !string.Equals(game.SourceTitle, game.Title, StringComparison.OrdinalIgnoreCase))
+            yield return game.SourceTitle;
+    }
+
+    private static bool MatchesLegacyTarget(SteamShortcut sc, DetectedGame game, string platform)
+    {
+        static bool Same(string? left, string? right) => !string.IsNullOrWhiteSpace(left) &&
+            string.Equals(left.Trim('"'), right?.Trim('"'), StringComparison.OrdinalIgnoreCase);
+        if (Same(sc.Exe, game.ExePath) && string.Equals(sc.LaunchOptions, game.LaunchArguments ?? "", StringComparison.Ordinal))
+            return true;
+        if (Same(sc.Exe, game.InstallExe) && Same(sc.LaunchOptions, game.InstallArguments)) return true;
+        string id = game.SourceId;
+        if (!string.IsNullOrEmpty(id))
+        {
+            if (platform == "Ubisoft" &&
+                (Same(sc.LaunchOptions, $"uplay://launch/{id}/0") || Same(sc.LaunchOptions, $"uplay://install/{id}")))
+                return true;
+            if (platform == "GOG" && Same(sc.Exe, game.ExePath) && Same(sc.LaunchOptions, id))
+                return true;
+        }
+        if (!sc.Tags.Contains(UninstalledTag)) return false;
+        return platform switch
+        {
+            "BattleNet" => Same(sc.LaunchOptions, $"--game={id}"),
+            "Ubisoft" => Same(sc.LaunchOptions, $"uplay://install/{id}"),
+            "EA" => Same(sc.LaunchOptions, $"origin2://game/launch/?offerIds={id}"),
+            "GOG" => sc.LaunchOptions.Contains($"/gameId={id} /command=installGame", StringComparison.OrdinalIgnoreCase),
+            "Epic" => game.InstallArguments?.Contains("://store/p/", StringComparison.OrdinalIgnoreCase) == true &&
+                sc.LaunchOptions.EndsWith(game.InstallArguments, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    private void Hide(SteamShortcut shortcut, Entry? state)
+    {
+        if (shortcut.IsHidden) return; // No ownership claim on a pre-existing manual hide.
+        shortcut.IsHidden = true;
+        Save(shortcut.AppId, (state ?? new Entry()) with { HiddenByUs = true });
+        _changes.Updated++;
+    }
+
+    private bool Apply(SteamShortcut sc, DetectedGame game, string? source, Entry? old, bool added)
+    {
+        bool changed = false;
+        string exe = game.ExePath!.Trim('"');
+        var desired = new Entry(source ?? old?.Source, false, game.Title, $"\"{exe}\"",
+            $"\"{(game.StartDir ?? Path.GetDirectoryName(exe) ?? "").Trim('"')}\"",
+            game.LaunchArguments ?? "", (game.ManualVR ?? game.IsVR) ? 1u : 0u);
+        var status = game.IsInstalled ? InstalledTag : game.IsInstalling ? "Installing" : UninstalledTag;
+        bool transition = sc.Tags.Any(t => t is InstalledTag or UninstalledTag or "Installing" && t != status);
+
+        var supplied = desired;
+        var customPlay = old?.CustomPlay;
+        if (transition && !game.IsInstalled && sc.Tags.Contains(InstalledTag) &&
+            (old?.Exe == null || sc.Exe != old.Exe || sc.StartDir != old.StartDir || sc.LaunchOptions != old.Arguments))
+            customPlay = new PlayCommand(sc.Exe, sc.StartDir, sc.LaunchOptions);
+        if (game.IsInstalled && transition && customPlay != null && !game.ManualLaunch)
+            desired = desired with { Exe = customPlay.Exe, StartDir = customPlay.StartDir, Arguments = customPlay.Arguments };
+        if (!game.IsInstalled) supplied = supplied with { CustomPlay = customPlay };
+
+        if (sc.IsHidden && old?.HiddenByUs == true) { sc.IsHidden = false; changed = true; }
+        if (sc.AppName != desired.Title && (added || game.ManualTitle && desired.Title != old?.Title || sc.AppName == old?.Title))
+        {
+            sc.AppName = desired.Title!;
+            changed = true;
+        }
+
+        // Keep the command together. A user-supplied argument for one target is unsafe on another.
+        var platform = string.IsNullOrEmpty(game.SourcePlatform) ? game.Platform : game.SourcePlatform;
+        // Previous releases passed the product ID to the game binary as launch options.
+        // Upgrade only the known generated argument, never arbitrary user switches.
+        bool legacyAction = old?.Exe == null && MatchesLegacyTarget(sc, game, platform) &&
+            (!game.IsInstalled && !string.IsNullOrEmpty(game.InstallArguments) ||
+             game.IsInstalled && game.SourceId.Length > 0 &&
+             (platform == "GOG" && sc.LaunchOptions.Trim('"') == game.SourceId ||
+              platform == "Ubisoft" && sc.LaunchOptions.Trim('"') == $"uplay://launch/{game.SourceId}/0"));
+        bool manualCommand = game.IsInstalled ? game.ManualLaunch : game.ManualInstall;
+        if (added || transition || legacyAction || manualCommand && (old == null || old.Exe != desired.Exe || old.StartDir != desired.StartDir ||
+                old.Arguments != desired.Arguments) ||
+            (sc.Exe == old?.Exe && sc.StartDir == old.StartDir && sc.LaunchOptions == old.Arguments))
+        {
+            if (sc.Exe != desired.Exe) { sc.Exe = desired.Exe!; changed = true; }
+            if (sc.StartDir != desired.StartDir) { sc.StartDir = desired.StartDir!; changed = true; }
+            if (sc.LaunchOptions != desired.Arguments) { sc.LaunchOptions = desired.Arguments!; changed = true; }
+        }
+        bool vrOverrideChanged = game.ManualVR.HasValue && desired.Vr != old?.Vr;
+        if (sc.OpenVr != desired.Vr && (added || vrOverrideChanged || sc.OpenVr == old?.Vr))
+        {
+            sc.OpenVr = desired.Vr!.Value;
+            changed = true;
+        }
+        if (transition || !sc.Tags.Contains(status))
+        {
+            sc.Tags.RemoveAll(t => t is InstalledTag or UninstalledTag or "Installing");
+            sc.Tags.Add(status);
+            changed = true;
+        }
+        if ((added || vrOverrideChanged || old?.Vr != null && old.Vr != desired.Vr) && sc.OpenVr == 1 && !sc.Tags.Contains("VR"))
+        {
+            sc.Tags.Add("VR");
+            changed = true;
+        }
+        if (vrOverrideChanged && game.ManualVR == false && sc.Tags.Remove("VR")) changed = true;
+        // Save our default separately from any command restored from Steam.
+        Save(sc.AppId, supplied);
+        return changed;
+    }
+}

@@ -1,230 +1,120 @@
-using System.Diagnostics;
 using SteamSync.Core.Logging;
 using SteamSync.Core.Models;
 
 namespace SteamSync.Core.Steam;
 
-/// <summary>
-/// Orchestrates the full Steam injection workflow:
-/// 1. Read existing shortcuts.vdf
-/// 2. Merge new games (preserving user-created shortcuts)
-/// 3. Calculate AppIDs for new entries
-/// 4. Write updated shortcuts.vdf
-/// 5. Handle Steam process lifecycle for Force Sync
-/// </summary>
-public class SteamInjectorService
+/// <summary>Syncs only the requested profiles. An omitted or deselected game is never a removal request.</summary>
+public sealed class SteamInjectorService(SyncLogger? logger = null, string? steamRoot = null, ISteamProcess? process = null)
 {
     public const string SteamSyncTag = "SteamSync";
     public const string InstalledTag = "Installed";
     public const string UninstalledTag = "Uninstalled";
-    private readonly SyncLogger _logger;
+    private readonly SyncLogger _logger = logger ?? new SyncLogger(false);
 
-    public SteamInjectorService(SyncLogger? logger = null)
-    {
-        _logger = logger ?? new SyncLogger();
-    }
+    public Task<SyncResult> SyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
+        bool includeUninstalled, CancellationToken cancellationToken = default) =>
+        RunAsync(games, profileIds, includeUninstalled, false, cancellationToken, null);
 
-    /// <summary>
-    /// Syncs detected games into Steam shortcuts for all user profiles.
-    /// Does NOT restart Steam (use ForceSyncAsync for that).
-    /// </summary>
-    public Task<SyncResult> SyncAsync(
-        IReadOnlyList<DetectedGame> games,
-        CancellationToken cancellationToken = default)
-    {
-        var result = new SyncResult();
-        var userIds = SteamPathResolver.GetUserIds();
+    public Task<SyncResult> ForceSyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
+        bool includeUninstalled, CancellationToken cancellationToken = default,
+        Func<SyncResult, CancellationToken, Task>? beforeRestart = null) =>
+        RunAsync(games, profileIds, includeUninstalled, true, cancellationToken, beforeRestart);
 
-        _logger.Log("Sync", $"Starting sync for {games.Count} game(s) across {userIds.Count} user(s)...");
-
-        if (userIds.Count == 0)
-        {
-            result.Errors.Add("No Steam user profiles found in userdata directory.");
-            _logger.LogError("Sync", "No Steam user profiles found.");
-            return Task.FromResult(result);
-        }
-
-        foreach (var userId in userIds)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var userResult = SyncForUser(userId, games);
-            result.Merge(userResult);
-        }
-
-        _logger.Log("Sync", $"Sync complete: Added={result.ShortcutsAdded}, Updated={result.ShortcutsUpdated}, Removed={result.ShortcutsRemoved}");
-        return Task.FromResult(result);
-    }
-
-    /// <summary>
-    /// Force syncs: kills Steam immediately, applies changes, relaunches Steam.
-    /// Uses BoilR-style aggressive kill for speed.
-    /// </summary>
-    public async Task<SyncResult> ForceSyncAsync(
-        IReadOnlyList<DetectedGame> games,
-        CancellationToken cancellationToken = default)
+    private Task<SyncResult> RunAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
+        bool includeUninstalled, bool force, CancellationToken token,
+        Func<SyncResult, CancellationToken, Task>? beforeRestart) => Task.Run(async () =>
     {
         var result = new SyncResult();
-        var totalSw = Stopwatch.StartNew();
-
-        // Step 1: Force-kill Steam (BoilR-style: no graceful shutdown, direct kill)
-        if (SteamProcessManager.IsSteamRunning())
+        var root = steamRoot ?? SteamPathResolver.GetSteamInstallPath();
+        if (root == null || profileIds.Count == 0)
         {
-            result.Messages.Add("Force-killing Steam...");
-            _logger.Log("ForceSync", "Step 1: Killing Steam processes...");
-            var killSw = Stopwatch.StartNew();
-
-            var shutdown = await SteamProcessManager.ForceKillAndWaitAsync(_logger);
-            killSw.Stop();
-
-            if (!shutdown)
-            {
-                result.Errors.Add("Failed to kill Steam. Please close it manually.");
-                _logger.LogError("ForceSync", "Failed to kill Steam after timeout.");
-                return result;
-            }
-            _logger.Log("ForceSync", $"Steam killed in {killSw.ElapsedMilliseconds}ms.");
-        }
-        else
-        {
-            _logger.Log("ForceSync", "Steam was not running, skipping kill step.");
+            result.Errors.Add("Select at least one available Steam profile in Settings.");
+            return result;
         }
 
-        // Step 2: Apply changes (no delay — file locks are released immediately after process death)
-        _logger.Log("ForceSync", "Step 2: Writing shortcuts...");
-        var syncResult = await SyncAsync(games, cancellationToken);
-        result.Merge(syncResult);
+        var paths = new Dictionary<string, string>();
+        foreach (var id in profileIds.Distinct())
+        {
+            var path = SteamPathResolver.GetShortcutsVdfPath(id, root);
+            if (path == null) result.Errors.Add($"Unavailable Steam profile: {id}.");
+            else paths.Add(id, path);
+        }
+        if (paths.Count == 0) return result;
 
-        // Step 3: Relaunch Steam (direct exe launch, no shell execute)
-        _logger.Log("ForceSync", "Step 3: Relaunching Steam...");
-        result.Messages.Add("Relaunching Steam...");
-        SteamProcessManager.LaunchSteam(_logger);
-
-        totalSw.Stop();
-        _logger.Log("ForceSync", $"Force sync completed in {totalSw.ElapsedMilliseconds}ms total.");
-        return result;
-    }
-
-    /// <summary>
-    /// Syncs shortcuts for a specific Steam user ID.
-    /// </summary>
-    private SyncResult SyncForUser(string userId, IReadOnlyList<DetectedGame> games)
-    {
-        var result = new SyncResult();
-
+        var steam = process ?? new SteamProcessManager(root);
+        token.ThrowIfCancellationRequested();
+        bool restart = force && steam.IsRunning();
         try
         {
-            var vdfPath = SteamPathResolver.GetShortcutsVdfPath(userId);
-            if (vdfPath == null)
+            if (restart && !await steam.StopAsync(_logger))
             {
-                result.Errors.Add($"Could not resolve shortcuts.vdf path for user {userId}");
-                _logger.LogError("Sync", $"shortcuts.vdf path not found for user {userId}");
+                result.Errors.Add("Could not stop Steam. Close it manually before syncing.");
                 return result;
             }
 
-            _logger.Log("Sync", $"User {userId}: Reading {vdfPath}");
-
-            // Read existing shortcuts
-            var existingShortcuts = File.Exists(vdfPath)
-                ? ShortcutsVdfParser.Parse(vdfPath)
-                : new List<SteamShortcut>();
-
-            _logger.Log("Sync", $"User {userId}: {existingShortcuts.Count} existing shortcuts in VDF");
-
-            // Separate user-created shortcuts from SteamSync-managed ones
-            var userShortcuts = existingShortcuts.Where(s => !s.IsManagedBySteamSync).ToList();
-            var managedShortcuts = existingShortcuts.Where(s => s.IsManagedBySteamSync).ToList();
-
-            _logger.Log("Sync", $"User {userId}: {userShortcuts.Count} user shortcuts, {managedShortcuts.Count} managed shortcuts");
-
-            // Build new managed shortcuts from detected games
-            var newManagedShortcuts = new List<SteamShortcut>();
-            foreach (var game in games.Where(g => !string.IsNullOrWhiteSpace(g.ExePath)))
+            foreach (var (id, path) in paths)
             {
-                var exe = game.ExePath!;
-                var appId = AppIdGenerator.GenerateShortcutAppId(exe, game.Title);
-
-                // Check if this game already exists in managed shortcuts
-                var existing = managedShortcuts.FirstOrDefault(s => s.AppId == appId);
-
-                var tags = new List<string> { SteamSyncTag };
-                tags.Add(game.IsInstalled ? InstalledTag : UninstalledTag);
-
-                if (game.IsVR)
+                token.ThrowIfCancellationRequested();
+                try
                 {
-                    tags.Add("VR");
+                    var profile = new ShortcutProfile(path);
+                    var updates = profile.Sync(games, includeUninstalled, steam, token);
+                    result.ChangedAppIds.UnionWith(updates.ChangedAppIds);
+                    result.ProfileAppIds.Add(id, updates.Ids);
+                    result.SyncedAppIds.Add(id, updates.Ids.Keys.ToHashSet());
+                    if (updates.Written) result.FilesWritten++;
+                    result.ShortcutsAdded += updates.Added;
+                    result.ShortcutsUpdated += updates.Updated;
+                    result.Errors.AddRange(updates.Errors.Select(e => $"Steam profile {id}: {e}"));
+                    if (updates.Errors.Count == 0) result.SuccessfulProfiles.Add(id);
+                    result.Messages.AddRange(updates.Warnings.Select(w => $"Steam profile {id}: {w}"));
+                    _logger.Log("Sync", $"Profile {id}: {updates.Added} added, {updates.Updated} updated.");
                 }
-
-                var shortcut = new SteamShortcut
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    AppId = appId,
-                    AppName = game.Title,
-                    Exe = $"\"{exe}\"",
-                    StartDir = $"\"{game.StartDir ?? Path.GetDirectoryName(exe)}\"",
-                    Icon = game.IconPath ?? string.Empty,
-                    LaunchOptions = game.LaunchArguments ?? string.Empty,
-                    AllowDesktopConfig = true,
-                    AllowOverlay = true,
-                    OpenVr = game.IsVR ? 1u : 0u, // Toggle "Include in VR library"
-                    LastPlayTime = existing?.LastPlayTime ?? 0, // Preserve play time
-                    Tags = tags,
-                };
-
-                newManagedShortcuts.Add(shortcut);
-                _logger.Log("Sync", $"  → {game.Title} (AppID: {appId}, Installed: {game.IsInstalled}, IsVR: {game.IsVR}, exe: {exe})");
+                    result.Errors.Add($"Steam profile {id}: {ex.Message}");
+                    _logger.LogError("Sync", $"Profile {id} skipped", ex);
+                }
             }
 
-            // Merge: user shortcuts first, then managed shortcuts
-            var mergedShortcuts = new List<SteamShortcut>();
-            mergedShortcuts.AddRange(userShortcuts);
-            mergedShortcuts.AddRange(newManagedShortcuts);
-
-            // Reassign order indices
-            for (int i = 0; i < mergedShortcuts.Count; i++)
-                mergedShortcuts[i].Order = i;
-
-            // Write the merged shortcuts
-            _logger.Log("Sync", $"User {userId}: Writing {mergedShortcuts.Count} shortcuts to {vdfPath}");
-            ShortcutsVdfWriter.Write(vdfPath, mergedShortcuts);
-            _logger.Log("Sync", $"User {userId}: VDF written successfully ({new FileInfo(vdfPath).Length:N0} bytes)");
-
-            result.ShortcutsAdded += newManagedShortcuts.Count(n =>
-                !managedShortcuts.Any(m => m.AppId == n.AppId));
-            result.ShortcutsUpdated += newManagedShortcuts.Count(n =>
-                managedShortcuts.Any(m => m.AppId == n.AppId));
-            result.ShortcutsRemoved += managedShortcuts.Count(m =>
-                !newManagedShortcuts.Any(n => n.AppId == m.AppId));
-
-            result.Messages.Add($"User {userId}: {mergedShortcuts.Count} total shortcuts " +
-                $"({result.ShortcutsAdded} added, {result.ShortcutsUpdated} updated, {result.ShortcutsRemoved} removed)");
+            if (beforeRestart != null) await beforeRestart(result, token);
+            return result;
         }
-        catch (Exception ex)
+        finally
         {
-            result.Errors.Add($"Error syncing user {userId}: {ex.Message}");
-            _logger.LogError("Sync", $"Error syncing user {userId}", ex);
+            if (restart)
+            {
+                try
+                {
+                    if (!steam.IsRunning() && !steam.Launch(_logger))
+                    {
+                        const string message = "Steam could not be restarted. Please start it manually.";
+                        result.Errors.Add(message);
+                        _logger.LogError("ForceSync", message);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    result.Errors.Add($"Steam could not be restarted: {ex.Message}");
+                    _logger.LogError("ForceSync", "Steam restart failed", ex);
+                }
+            }
         }
-
-        return result;
-    }
+    }, token);
 }
 
-/// <summary>
-/// Result of a sync operation.
-/// </summary>
-public class SyncResult
+public sealed class SyncResult
 {
-    public int ShortcutsAdded { get; set; }
-    public int ShortcutsUpdated { get; set; }
-    public int ShortcutsRemoved { get; set; }
-    public List<string> Messages { get; } = new();
-    public List<string> Errors { get; } = new();
+    public int ShortcutsAdded { get; internal set; }
+    public int ShortcutsUpdated { get; internal set; }
+    public int ShortcutsRemoved => 0;
+    public HashSet<uint> ChangedAppIds { get; } = [];
+    public int FilesWritten { get; internal set; }
+    public List<string> SuccessfulProfiles { get; } = [];
+    public Dictionary<string, HashSet<uint>> SyncedAppIds { get; } = [];
+    /// <summary>Requested library ID to actual Steam shortcut ID for each committed profile.</summary>
+    public Dictionary<string, Dictionary<uint, uint>> ProfileAppIds { get; } = [];
+    public List<string> Messages { get; } = [];
+    public List<string> Errors { get; } = [];
     public bool HasErrors => Errors.Count > 0;
-
-    public void Merge(SyncResult other)
-    {
-        ShortcutsAdded += other.ShortcutsAdded;
-        ShortcutsUpdated += other.ShortcutsUpdated;
-        ShortcutsRemoved += other.ShortcutsRemoved;
-        Messages.AddRange(other.Messages);
-        Errors.AddRange(other.Errors);
-    }
 }

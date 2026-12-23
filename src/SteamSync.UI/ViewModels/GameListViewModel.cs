@@ -2,9 +2,9 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SteamSync.Core.Models;
-using SteamSync.Core.Detection;
+using SteamSync.Core;
+using System.ComponentModel;
 using SteamSync.Core.Steam;
-using SteamSync.Core.Artwork;
 using SteamSync.Core.Data;
 using SteamSync.Core.Logging;
 using System.Threading.Tasks;
@@ -13,25 +13,31 @@ using System.Linq;
 using System.IO;
 using System.Threading;
 using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using System.Collections.Generic;
 
 namespace SteamSync.UI.ViewModels;
 
 public partial class GameListViewModel : ViewModelBase
 {
-    private readonly GameDetectionService _detectionService;
-    private readonly SteamInjectorService _injectorService;
-    private readonly ArtworkManager _artworkManager;
-    private readonly GameRepository _gameRepository;
-    private readonly UninstalledImageProcessor _uninstalledImageProcessor;
+    private readonly LibraryWorkflow _workflow;
+    private readonly SettingsStore _settings;
     private readonly SyncLogger _logger;
-    private readonly SteamSyncDbContext? _db;
+    private List<DetectedGame> _all = [];
+    private CancellationTokenSource? _active;
+    private Task _pending = Task.CompletedTask;
+    private readonly Dictionary<int, (int Id, bool Selected, bool? VR)> _unsaved = new();
+    private TaskCompletionSource? _finished;
+    private bool _bulkEdit;
 
     [ObservableProperty]
     private ObservableCollection<DetectedGame> _games = new();
 
     [ObservableProperty]
     private bool _isBusy;
+
+    [ObservableProperty]
+    private bool _confirmingClear;
 
     [ObservableProperty]
     private string _statusMessage = "Ready";
@@ -58,342 +64,211 @@ public partial class GameListViewModel : ViewModelBase
     private bool _isSortAscending = true;
 
     [ObservableProperty]
-    private bool _includeUninstalledGames = true;
+    private bool _includeUninstalledGames;
+
+    [ObservableProperty]
+    private bool _reviewOnly;
+
+    partial void OnReviewOnlyChanged(bool value) => Filter();
+
+    public SyncLogger Logger => _logger;
+
+    public GameListViewModel(SettingsStore settings, string directory, SyncLogger logger)
+    {
+        _settings = settings;
+        _logger = logger;
+        _workflow = new LibraryWorkflow(directory, logger);
+        _includeUninstalledGames = settings.Current.IncludeUninstalledGames;
+    }
 
     partial void OnIncludeUninstalledGamesChanged(bool value)
     {
-        SaveIncludeUninstalledGamesSetting(value);
-        LoadGamesFromDb();
-    }
-
-    public SyncLogger Logger { get; }
-
-    public GameListViewModel()
-    {
-        // Design-time constructor
-        _logger = new SyncLogger();
-        Logger = _logger;
-        _detectionService = new GameDetectionService(_logger);
-        _injectorService = new SteamInjectorService(_logger);
-        _db = new SteamSyncDbContext();
-        _gameRepository = new GameRepository(_db);
-        var client = new SteamGridDbClient("");
-        _artworkManager = new ArtworkManager(client, _logger);
-        _uninstalledImageProcessor = new UninstalledImageProcessor(client, _logger, _gameRepository);
-        _includeUninstalledGames = ReadSettings().IncludeUninstalledGames;
-    }
-
-    public GameListViewModel(
-        GameDetectionService detectionService,
-        SteamInjectorService injectorService,
-        ArtworkManager artworkManager,
-        GameRepository gameRepository,
-        UninstalledImageProcessor uninstalledImageProcessor,
-        SyncLogger logger)
-    {
-        _detectionService = detectionService;
-        _injectorService = injectorService;
-        _artworkManager = artworkManager;
-        _gameRepository = gameRepository;
-        _uninstalledImageProcessor = uninstalledImageProcessor;
-        _logger = logger;
-        Logger = logger;
-        _includeUninstalledGames = ReadSettings().IncludeUninstalledGames;
-        LoadGamesFromDb();
-    }
-
-    private void LoadGamesFromDb()
-    {
-        try
-        {
-            var dbGames = _gameRepository.GetAll();
-            if (!IncludeUninstalledGames)
-            {
-                dbGames = dbGames.Where(g => g.IsInstalled).ToList();
-            }
-
-            foreach (var g in dbGames)
-                g.IsSelected = true; // Default all to selected
-
-            Games = new ObservableCollection<DetectedGame>(dbGames);
-            ApplySort();
-            StatusMessage = $"Loaded {Games.Count} games from database.";
-        }
+        Filter();
+        try { _settings.Save(s => s.IncludeUninstalledGames = value); }
         catch (Exception ex)
         {
-            StatusMessage = $"Error loading games: {ex.Message}";
-            _logger.LogError("UI", "Error loading games from DB", ex);
+            _includeUninstalledGames = _settings.Current.IncludeUninstalledGames;
+            OnPropertyChanged(nameof(IncludeUninstalledGames));
+            Filter();
+            StatusMessage = $"Could not save uninstalled preference. {ex.Message}";
         }
     }
 
-    [RelayCommand]
-    private async Task DetectGamesAsync()
+    private void Display(List<DetectedGame> games)
     {
-        await RunDetectionAsync();
+        foreach (var old in _all) old.PropertyChanged -= GameChanged;
+        _all = games;
+        foreach (var game in _all) game.PropertyChanged += GameChanged;
+        Filter();
     }
 
-    private async Task RunDetectionAsync()
+    private void Filter()
     {
-        IsBusy = true;
-        StatusMessage = "Detecting games...";
-        SyncProgress = 0;
-        Games.Clear();
+        Games = new ObservableCollection<DetectedGame>(_all.Where(g =>
+            (g.IsInstalled || IncludeUninstalledGames && g.IsOwned) && (!ReviewOnly || g.NeedsMatchReview)));
+        ApplySort();
+    }
 
-        try
+    private void GameChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (_bulkEdit || sender is not DetectedGame game) return;
+        if (args.PropertyName == nameof(game.IsVR)) game.ManualVR = game.IsVR;
+        else if (args.PropertyName != nameof(game.IsSelected)) return;
+        SavePreferences([game]);
+    }
+
+    private void SavePreferences(IEnumerable<DetectedGame> games)
+    {
+        foreach (var game in games)
+            _unsaved[game.Id] = (game.Id, game.IsSelected, game.ManualVR);
+        if (_pending.IsCompleted) _ = ReportSaveErrorAsync(_pending = FlushPreferencesAsync());
+    }
+
+    // Only the UI thread touches the queue. Failed writes leave the latest values available for retry.
+    private async Task FlushPreferencesAsync()
+    {
+        while (_unsaved.Count != 0)
         {
-            var settings = ReadSettings();
-            settings.IncludeUninstalledGames = IncludeUninstalledGames;
-
-            _detectionService.ConfigureDefaults(settings);
-
-            var progress = new Progress<(string detector, int count)>(p =>
+            var rows = _unsaved.Values.ToArray();
+            await Task.Run(() =>
             {
-                StatusMessage = $"Scanning {p.detector}... (Found {p.count})";
-                CurrentSyncPlatform = p.detector;
-                IsSyncingPlatformVisible = true;
+                using var db = _workflow.OpenDatabase();
+                new GameRepository(db).SavePreferences(rows);
             });
-
-            var detected = await _detectionService.DetectAllGamesAsync(progress);
-            if (!IncludeUninstalledGames)
-            {
-                detected = detected.Where(g => g.IsInstalled).ToList();
-            }
-
-            SyncProgress = 40;
-
-            if (!string.IsNullOrWhiteSpace(settings.SteamGridDbApiKey))
-            {
-                StatusMessage = "Resolving exact titles via SteamGridDB...";
-                _artworkManager.UpdateApiKey(settings.SteamGridDbApiKey);
-                
-                // Process in parallel with a limit to avoid rate limits
-                var throttler = new SemaphoreSlim(5);
-                int resolved = 0;
-                int total = detected.Count;
-
-                var resolveTasks = detected.Select(async game => 
-                {
-                    await throttler.WaitAsync();
-                    try 
-                    {
-                        var resolvedTitle = await _artworkManager.ResolveGameTitleAsync(game.Title);
-                        if (!string.IsNullOrWhiteSpace(resolvedTitle))
-                        {
-                            game.Title = resolvedTitle;
-                            if (!string.IsNullOrWhiteSpace(game.ExePath))
-                            {
-                                game.SteamAppId = AppIdGenerator.GenerateShortcutAppId(game.ExePath, game.Title);
-                            }
-                            game.ArtworkCached = ArtworkManager.IsArtworkCached(game.SteamAppId);
-                        }
-                        var current = Interlocked.Increment(ref resolved);
-                        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                        {
-                            SyncProgress = 40 + (current / (double)total) * 40;
-                            StatusMessage = $"Resolving titles... ({current}/{total})";
-                        });
-                    }
-                    finally 
-                    {
-                        throttler.Release();
-                    }
-                });
-                
-                await Task.WhenAll(resolveTasks);
-
-                // Re-deduplicate after title resolution (e.g., 'Genshin Impact game' and 'Genshin Impact' resolving to the same title)
-                var deduplicated = detected
-                    .GroupBy(g => g.Title, StringComparer.OrdinalIgnoreCase)
-                    .Select(group =>
-                    {
-                        var best = group
-                            .OrderByDescending(g => g.IsInstalled ? 1 : 0)
-                            .ThenByDescending(g => g.ExePath != null ? 1 : 0)
-                            .First();
-
-                        best.IsOwned = group.Any(g => g.IsOwned);
-                        best.IsInstalled = group.Any(g => g.IsInstalled);
-
-                        return best;
-                    })
-                    .OrderBy(g => g.Title)
-                    .ToList();
-                    
-                detected = deduplicated;
-            }
-
-            SyncProgress = 80;
-            StatusMessage = "Saving to database...";
-            _gameRepository.UpsertMany(detected);
-            
-            SyncProgress = 100;
-            LoadGamesFromDb();
-            StatusMessage = $"Detection complete. Found {Games.Count} games.";
+            foreach (var row in rows)
+                if (_unsaved.TryGetValue(row.Id, out var current) && current == row) _unsaved.Remove(row.Id);
         }
+    }
+
+    private Task PendingPreferences()
+    {
+        if (_pending.IsFaulted) _pending = FlushPreferencesAsync();
+        return _pending;
+    }
+
+    private async Task ReportSaveErrorAsync(Task write)
+    {
+        try { await write; }
         catch (Exception ex)
         {
-            StatusMessage = $"Detection failed: {ex.Message}";
-            _logger.LogError("UI", "Detection failed", ex);
-        }
-        finally
-        {
-            IsBusy = false;
-            SyncProgress = 0;
-            IsSyncingPlatformVisible = false;
+            StatusMessage = $"Could not save selection. {ex.Message}";
+            _logger.LogError("Library", "Could not save preferences", ex);
         }
     }
 
-    [RelayCommand]
-    private async Task SyncToSteamAsync()
+    public async Task ShutdownAsync()
     {
-        await PerformSync(forceRestart: false);
+        _active?.Cancel();
+        if (_finished != null) await _finished.Task;
+        await ReportSaveErrorAsync(PendingPreferences());
     }
 
     [RelayCommand]
-    private async Task ForceSyncAsync()
-    {
-        await PerformSync(forceRestart: true);
-    }
+    private void Cancel() => _active?.Cancel();
 
-    private async Task PerformSync(bool forceRestart)
+    private async Task RunAsync(string status, Func<CancellationToken, Task> work)
     {
+        if (IsBusy) return;
+        ConfirmingClear = false;
+        using var operation = new CancellationTokenSource();
+        _active = operation;
+        _finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         IsBusy = true;
         SyncProgress = 0;
-        StatusMessage = "Preparing sync...";
-
+        StatusMessage = status;
         try
         {
-            // Only sync selected games
-            var selectedGames = Games.Where(g => g.IsSelected && g.IsInstalled).ToList();
-            _logger.Log("UI", $"Syncing {selectedGames.Count} selected game(s) (out of {Games.Count} total)");
-
-            if (selectedGames.Count == 0)
-            {
-                StatusMessage = "No games selected for sync.";
-                _logger.Log("UI", "No games selected, aborting sync.");
-                return;
-            }
-
-            // Save any manual UI edits (e.g., IsVR toggles) back to the database
-            foreach (var game in selectedGames)
-            {
-                _gameRepository.Update(game);
-            }
-
-            var userIds = SteamPathResolver.GetUserIds();
-            if (userIds.Count == 0)
-            {
-                StatusMessage = "Error: No Steam user profiles found.";
-                return;
-            }
-
-            var settings = ReadSettings();
-            var fetchArtwork = !string.IsNullOrWhiteSpace(settings.SteamGridDbApiKey);
-
-            if (fetchArtwork)
-            {
-                _artworkManager.UpdateApiKey(settings.SteamGridDbApiKey);
-                StatusMessage = "Downloading artwork from SteamGridDB...";
-                var artworkGames = selectedGames.Where(g => !g.ArtworkCached && !ArtworkManager.IsArtworkCached(g.SteamAppId)).ToList();
-                double total = artworkGames.Count;
-                double current = 0;
-
-                foreach (var game in artworkGames)
-                {
-                    foreach (var userId in userIds)
-                    {
-                        var progress = new Progress<string>(msg => StatusMessage = $"[{game.Title}] {msg}");
-                        await _artworkManager.FetchAndSaveArtworkAsync(game, userId, progress);
-                    }
-                    current++;
-                    SyncProgress = (current / total) * 50; // First 50% is artwork
-                    
-                    if (game.ArtworkCached)
-                    {
-                        _gameRepository.Update(game);
-                    }
-                }
-            }
-
-            if (IncludeUninstalledGames)
-            {
-                SyncProgress = 55;
-                StatusMessage = "Processing uninstalled games artwork...";
-                var uninstalledProgress = new Progress<string>(msg => StatusMessage = $"Uninstalled: {msg}");
-                var uninstalledPercentage = new Progress<double>(pct => SyncProgress = 55 + (pct / 100 * 5));
-                var dummyGames = await _uninstalledImageProcessor.ProcessUninstalledGamesAsync(uninstalledProgress, uninstalledPercentage);
-                selectedGames.AddRange(dummyGames);
-            }
-
-            SyncProgress = 60;
-            StatusMessage = forceRestart ? "Force syncing Steam shortcuts..." : "Syncing Steam shortcuts...";
-            
-            SyncResult result;
-
-            if (forceRestart)
-                result = await _injectorService.ForceSyncAsync(selectedGames);
-            else
-                result = await _injectorService.SyncAsync(selectedGames);
-
-            if (result.HasErrors)
-            {
-                StatusMessage = $"Sync completed with errors: {string.Join(", ", result.Errors)}";
-            }
-            else
-            {
-                StatusMessage = $"Sync complete! Added: {result.ShortcutsAdded}, Updated: {result.ShortcutsUpdated}, Removed: {result.ShortcutsRemoved}";
-            }
-            
+            await PendingPreferences();
+            await work(operation.Token);
             SyncProgress = 100;
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            StatusMessage = "Cancelled. Completed work is saved.";
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Sync failed: {ex.Message}";
-            _logger.LogError("UI", "Sync failed", ex);
+            StatusMessage = $"{status} {ex.Message}";
+            _logger.LogError("Library", status, ex);
         }
         finally
         {
+            _active = null;
             IsBusy = false;
+            IsSyncingPlatformVisible = false;
+            _finished.TrySetResult();
+            _finished = null;
         }
     }
 
-    [RelayCommand]
-    private void SelectAll()
+    public Task LoadAsync() => RunAsync("Loading library…", async ct =>
     {
-        foreach (var game in Games)
-            game.IsSelected = true;
-        
-        if (string.IsNullOrEmpty(CurrentSortColumn))
+        Display(await Task.Run(_workflow.Load, ct));
+        StatusMessage = _settings.LoadError ?? (_settings.Current.SelectedProfiles is { Count: > 0 }
+            ? $"Loaded {Games.Count} games." : "Choose Steam profiles in Settings before syncing.");
+    });
+
+    [RelayCommand]
+    private Task DetectGamesAsync() => DetectAsync(false);
+
+    [RelayCommand]
+    private Task FullRescanAsync() => DetectAsync(true);
+
+    private Task DetectAsync(bool full) => RunAsync("Detecting games…", async ct =>
+    {
+        var settings = _settings.Current;
+        var progress = new Progress<(string name, int count)>(p =>
         {
-            var temp = Games;
-            Games = new ObservableCollection<DetectedGame>(temp);
-        }
-        else
+            if (_active?.Token == ct && SyncProgress == 0) StatusMessage = $"{p.name} found {p.count} games.";
+        });
+        var local = await Task.Run(() => _workflow.DiscoverAsync(settings, full, progress, ct), ct);
+        Display(local);
+        SyncProgress = 50;
+        StatusMessage = $"Loaded {Games.Count} games. Checking matches and VR…";
+        var failures = await Task.Run(() => _workflow.EnrichAsync(settings, ct), ct);
+        Display(await Task.Run(_workflow.Load, ct));
+        StatusMessage = failures == 0 ? $"Detection complete. {Games.Count} games."
+            : $"Loaded {Games.Count} games. {failures} metadata requests failed. Check Logs.";
+    });
+
+    [RelayCommand]
+    private Task SyncToSteamAsync() => PerformSync(false);
+
+    [RelayCommand]
+    private Task ForceSyncAsync() => PerformSync(true);
+
+    private Task PerformSync(bool force) => RunAsync("Syncing…", async ct =>
+    {
+        var settings = _settings.Current;
+        var progress = new Progress<string>(message =>
         {
-            ApplySort();
-        }
-        
-        _logger.Log("UI", $"Selected all {Games.Count} games.");
+            if (_active?.Token != ct) return;
+            StatusMessage = message;
+            SyncProgress = Math.Min(90, SyncProgress + 30);
+        });
+        var result = await Task.Run(() => _workflow.SyncAsync(settings, force, ct, progress), ct);
+        Display(await Task.Run(_workflow.Load, ct));
+        StatusMessage = result.HasErrors ? result.Errors[0] :
+            $"Added {result.ShortcutsAdded}, updated {result.ShortcutsUpdated}. " +
+            (result.Messages.Count == 0 ? "Sync complete." : $"{result.Messages.Count} warnings. Check Logs.");
+    });
+
+    private void SetSelection(bool selected)
+    {
+        if (IsBusy) return;
+        var changed = Games.Where(game => game.IsSelected != selected).ToArray();
+        _bulkEdit = true;
+        try { foreach (var game in changed) game.IsSelected = selected; }
+        finally { _bulkEdit = false; }
+        if (changed.Length != 0) SavePreferences(changed);
+        if (CurrentSortColumn == "Selected") ApplySort();
     }
 
     [RelayCommand]
-    private void DeselectAll()
-    {
-        foreach (var game in Games)
-            game.IsSelected = false;
-            
-        if (string.IsNullOrEmpty(CurrentSortColumn))
-        {
-            var temp = Games;
-            Games = new ObservableCollection<DetectedGame>(temp);
-        }
-        else
-        {
-            ApplySort();
-        }
-        
-        _logger.Log("UI", "Deselected all games.");
-    }
+    private void SelectAll() => SetSelection(true);
+
+    [RelayCommand]
+    private void DeselectAll() => SetSelection(false);
 
     [RelayCommand]
     private void Sort(string column)
@@ -486,56 +361,261 @@ public partial class GameListViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void ClearDatabase()
+    private async Task FixMatchAsync(DetectedGame? game)
     {
+        if (game == null || IsBusy) return;
+        var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+        if (desktop?.MainWindow == null) return;
         try
         {
-            _gameRepository.ClearAll();
-            Games.Clear();
-            StatusMessage = "Database cleared.";
-            _logger.Log("UI", "Cleared all games from the database.");
+            await using var vm = new FixMatchViewModel(game, _workflow.CreateMediaService(_settings.Current));
+            var dialog = new Views.FixMatchWindow { DataContext = vm };
+            vm.RequestClose += result => dialog.Close(result);
+            if (game.IsInstalled && game.ExePath != null) _ = vm.LoadEvidenceAsync(game.ExePath);
+            if (!string.IsNullOrWhiteSpace(_settings.Current.SteamGridDbApiKey)) _ = vm.LoadCurrentAsync();
+            if (!await dialog.ShowDialog<bool>(desktop.MainWindow)) return;
+
+            await RunAsync("Saving match…", async ct =>
+            {
+                var id = game.Id;
+                var source = game.SourceId;
+                var platform = game.SourcePlatform;
+                var choice = vm.Choice;
+                await Task.Run(() => _workflow.ChangeMatch(id, platform, source, choice), ct);
+                Display(await Task.Run(_workflow.Load));
+                StatusMessage = choice.HasValue
+                    ? $"Saved Grid #{choice} for {game.Title}. Sync to update managed artwork."
+                    : $"Reset {game.Title}. The next detection or sync will retry automatic matching.";
+            });
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Error clearing database: {ex.Message}";
-            _logger.LogError("UI", "Error clearing database", ex);
+            StatusMessage = $"Could not fix match. {ex.Message}";
+            _logger.LogError("Match", "Could not fix match", ex);
         }
     }
 
-    private void SaveIncludeUninstalledGamesSetting(bool value)
+    [RelayCommand]
+    public async Task EditGameAsync(DetectedGame? game)
     {
+        if (game == null || IsBusy) return;
+
         try
         {
-            var settings = ReadSettings();
-            settings.IncludeUninstalledGames = value;
-            var path = AppSettings.GetSettingsFilePath();
-            var json = System.Text.Json.JsonSerializer.Serialize(settings, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-            System.IO.File.WriteAllText(path, json);
+            var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+            var parentWindow = desktop?.Windows.FirstOrDefault(w => w.IsActive) ?? desktop?.MainWindow;
+
+            var editVm = new EditGameViewModel(game);
+            var editWindow = new Views.EditGameWindow
+            {
+                DataContext = editVm
+            };
+
+            bool saved = false;
+            if (parentWindow != null)
+            {
+                saved = await editWindow.ShowDialog<bool>(parentWindow);
+            }
+            else
+            {
+                editWindow.Show();
+            }
+
+            if (saved)
+            {
+                await SaveEditAsync(game);
+                _logger.Log("UI", $"Saved edits for '{game.Title}' (AppID: {game.SteamAppId}, Exe: {game.ExePath})");
+                StatusMessage = $"Updated '{game.Title}' successfully.";
+                ApplySort();
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogError("UI", "Failed to save IncludeUninstalledGames setting", ex);
+            StatusMessage = $"Error editing game: {ex.Message}";
+            _logger.LogError("UI", "Error editing game", ex);
         }
     }
 
-    private AppSettings ReadSettings()
+    [RelayCommand]
+    public async Task BrowseExeForGameAsync(DetectedGame? game)
     {
-        var path = AppSettings.GetSettingsFilePath();
-        if (System.IO.File.Exists(path))
+        if (game == null || IsBusy) return;
+
+        try
         {
-            try
+            var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+            var parentWindow = desktop?.Windows.FirstOrDefault(w => w.IsActive) ?? desktop?.MainWindow;
+            if (parentWindow?.StorageProvider == null) return;
+
+            var files = await parentWindow.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
             {
-                var json = System.IO.File.ReadAllText(path);
-                var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                return System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json, options) ?? new AppSettings();
-            }
-            catch (Exception ex)
+                Title = $"Select Executable for {game.Title}",
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new Avalonia.Platform.Storage.FilePickerFileType("Executable Files (*.exe, *.bat, *.cmd)")
+                    {
+                        Patterns = new[] { "*.exe", "*.bat", "*.cmd" }
+                    },
+                    new Avalonia.Platform.Storage.FilePickerFileType("All Files (*.*)")
+                    {
+                        Patterns = new[] { "*.*" }
+                    }
+                }
+            });
+
+            if (files != null && files.Count > 0)
             {
-                _logger.Log("Error", $"Failed to read settings: {ex.Message}");
-                // Return default settings but log the error
-                return new AppSettings();
+                var localPath = files[0].TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(localPath) && File.Exists(localPath))
+                {
+                    game.ExePath = localPath;
+                    if (string.IsNullOrWhiteSpace(game.StartDir) || !Directory.Exists(game.StartDir))
+                    {
+                        game.StartDir = Path.GetDirectoryName(localPath);
+                    }
+                    game.IsInstalled = true;
+                    game.ManualLaunch = true;
+                    game.PlayExeOverride = game.ExePath;
+                    game.PlayDirOverride = game.StartDir;
+                    game.PlayArgumentsOverride = game.LaunchArguments;
+                    await SaveEditAsync(game);
+
+                    StatusMessage = $"Updated executable for '{game.Title}'";
+                    _logger.Log("UI", $"Updated executable for '{game.Title}' -> {localPath} (AppID: {game.SteamAppId})");
+                }
             }
         }
-        return new AppSettings();
+        catch (Exception ex)
+        {
+            StatusMessage = $"Failed to browse executable: {ex.Message}";
+            _logger.LogError("UI", "Failed to browse executable", ex);
+        }
     }
+
+    [RelayCommand]
+    private void OpenContainingFolder(DetectedGame? game)
+    {
+        if (game == null || IsBusy) return;
+        try
+        {
+            string? targetDir = null;
+            if (!string.IsNullOrWhiteSpace(game.StartDir) && Directory.Exists(game.StartDir))
+            {
+                targetDir = game.StartDir;
+            }
+            else if (!string.IsNullOrWhiteSpace(game.ExePath))
+            {
+                var exeDir = Path.GetDirectoryName(game.ExePath);
+                if (!string.IsNullOrWhiteSpace(exeDir) && Directory.Exists(exeDir))
+                {
+                    targetDir = exeDir;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(targetDir))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = targetDir,
+                    UseShellExecute = true
+                });
+                _logger.Log("UI", $"Opened folder: {targetDir}");
+            }
+            else
+            {
+                StatusMessage = "Directory does not exist on disk.";
+                _logger.Log("UI", $"Directory not found for '{game.Title}'");
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Failed to open folder: {ex.Message}";
+            _logger.LogError("UI", "Failed to open folder", ex);
+        }
+    }
+
+    [RelayCommand]
+    private void OpenExeLocation(DetectedGame? game)
+    {
+        if (game == null || IsBusy) return;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(game.ExePath) && File.Exists(game.ExePath))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{game.ExePath}\"",
+                    UseShellExecute = true
+                });
+                _logger.Log("UI", $"Located executable: {game.ExePath}");
+            }
+            else
+            {
+                StatusMessage = "Executable file not found on disk.";
+                _logger.Log("UI", $"Executable not found: {game.ExePath}");
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Failed to locate executable: {ex.Message}";
+            _logger.LogError("UI", "Failed to locate executable", ex);
+        }
+    }
+
+    private async Task SaveEditAsync(DetectedGame game)
+    {
+        _finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IsBusy = true;
+        try
+        {
+            await PendingPreferences();
+            await Task.Run(() =>
+            {
+                using var db = _workflow.OpenDatabase();
+                new GameRepository(db).Update(game);
+            });
+            Filter();
+        }
+        finally
+        {
+            IsBusy = false;
+            _finished.TrySetResult();
+            _finished = null;
+        }
+    }
+
+    [RelayCommand]
+    private Task DeleteGameAsync(DetectedGame? game) => RunAsync("Deleting game…", async ct =>
+    {
+        if (game == null) return;
+        await Task.Run(() =>
+        {
+            using var db = _workflow.OpenDatabase();
+            new GameRepository(db).Delete(game.Id);
+        }, ct);
+        game.PropertyChanged -= GameChanged;
+        _all.Remove(game);
+        Games.Remove(game);
+        StatusMessage = $"Deleted '{game.Title}' from database.";
+    });
+
+    [RelayCommand]
+    private void ClearDatabase() => ConfirmingClear = !IsBusy;
+
+    [RelayCommand]
+    private void CancelClear() => ConfirmingClear = false;
+
+    [RelayCommand]
+    private Task ConfirmClearAsync() => ConfirmingClear ? RunAsync("Clearing library…", async ct =>
+    {
+        await Task.Run(() =>
+        {
+            using var db = _workflow.OpenDatabase();
+            new GameRepository(db).ClearAll();
+        }, ct);
+        Display([]);
+        StatusMessage = "Database cleared.";
+    }) : Task.CompletedTask;
 }

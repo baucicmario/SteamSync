@@ -12,6 +12,20 @@
       
       <TextBlock Text="Settings" FontSize="22" FontWeight="Bold" Foreground="White" Margin="0,0,0,4"/>
 
+      <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
+        <StackPanel Spacing="8">
+          <TextBlock Text="Steam profiles" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Text="Choose the Steam userdata IDs to update, then save settings." TextWrapping="Wrap"/>
+          <ItemsControl ItemsSource="{Binding Profiles}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:SteamProfileChoice">
+                <CheckBox Content="{Binding Id}" IsChecked="{Binding Selected, Mode=TwoWay}"/>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </Border>
+
       <!-- API Keys -->
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">

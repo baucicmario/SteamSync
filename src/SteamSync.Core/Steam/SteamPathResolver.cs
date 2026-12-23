@@ -17,12 +17,14 @@ public class SteamPathResolver
     public static string? GetSteamInstallPath()
     {
         // Try 64-bit registry view first
-        var path = Registry.LocalMachine.OpenSubKey(SteamRegistryPath)?.GetValue("InstallPath") as string;
+        using var key = Registry.LocalMachine.OpenSubKey(SteamRegistryPath);
+        var path = key?.GetValue("InstallPath") as string;
         if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
             return path;
 
         // Try 32-bit registry view
-        path = Registry.LocalMachine.OpenSubKey(SteamRegistryPath32)?.GetValue("InstallPath") as string;
+        using var alternateKey = Registry.LocalMachine.OpenSubKey(SteamRegistryPath32);
+        path = alternateKey?.GetValue("InstallPath") as string;
         if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
             return path;
 
@@ -53,9 +55,9 @@ public class SteamPathResolver
     /// <summary>
     /// Gets the userdata directory containing per-user configuration.
     /// </summary>
-    public static string? GetUserDataPath()
+    public static string? GetUserDataPath(string? steamRoot = null)
     {
-        var installPath = GetSteamInstallPath();
+        var installPath = steamRoot ?? GetSteamInstallPath();
         if (installPath == null) return null;
 
         var userDataPath = Path.Combine(installPath, "userdata");
@@ -65,15 +67,15 @@ public class SteamPathResolver
     /// <summary>
     /// Enumerates all Steam user IDs (numeric directory names under userdata/).
     /// </summary>
-    public static IReadOnlyList<string> GetUserIds()
+    public static IReadOnlyList<string> GetUserIds(string? steamRoot = null)
     {
-        var userDataPath = GetUserDataPath();
+        var userDataPath = GetUserDataPath(steamRoot);
         if (userDataPath == null)
             return Array.Empty<string>();
 
-        return Directory.GetDirectories(userDataPath)
+        return Directory.EnumerateDirectories(userDataPath)
             .Select(Path.GetFileName)
-            .Where(name => name != null && name.All(char.IsDigit))
+            .Where(IsUserId)
             .Cast<string>()
             .ToList();
     }
@@ -81,10 +83,10 @@ public class SteamPathResolver
     /// <summary>
     /// Gets the shortcuts.vdf file path for a specific user.
     /// </summary>
-    public static string? GetShortcutsVdfPath(string userId)
+    public static string? GetShortcutsVdfPath(string userId, string? steamRoot = null)
     {
-        var userDataPath = GetUserDataPath();
-        if (userDataPath == null) return null;
+        var userDataPath = GetUserDataPath(steamRoot);
+        if (userDataPath == null || !IsUserId(userId) || !Directory.Exists(Path.Combine(userDataPath, userId))) return null;
 
         var vdfPath = Path.Combine(userDataPath, userId, "config", "shortcuts.vdf");
         return vdfPath; // May not exist yet (first sync)
@@ -93,13 +95,11 @@ public class SteamPathResolver
     /// <summary>
     /// Gets the grid artwork directory for a specific user.
     /// </summary>
-    public static string? GetGridPath(string userId)
+    public static string? GetGridPath(string userId, string? steamRoot = null)
     {
-        var userDataPath = GetUserDataPath();
-        if (userDataPath == null) return null;
-
-        var gridPath = Path.Combine(userDataPath, userId, "config", "grid");
-        Directory.CreateDirectory(gridPath); // Ensure it exists
-        return gridPath;
+        var path = GetShortcutsVdfPath(userId, steamRoot);
+        return path == null ? null : Path.Combine(Path.GetDirectoryName(path)!, "grid");
     }
+
+    private static bool IsUserId(string? value) => !string.IsNullOrEmpty(value) && value.All(char.IsAsciiDigit);
 }

@@ -7,19 +7,18 @@ using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SteamSync.Core.Models;
-using System.Text.Json;
+using SteamSync.Core.Data;
+using SteamSync.Core.Steam;
 
 namespace SteamSync.UI.ViewModels;
 
 public partial class SettingsViewModel : ViewModelBase
 {
-    private readonly string _settingsPath;
+    private readonly SettingsStore _store;
+    public ObservableCollection<SteamProfileChoice> Profiles { get; } = new();
 
     [ObservableProperty]
     private string _steamGridDbApiKey = string.Empty;
-
-    [ObservableProperty]
-    private bool _includeUninstalledGames = true;
 
     [ObservableProperty]
     private bool _detectEpic = true;
@@ -51,40 +50,35 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _statusMessage = string.Empty;
 
-    public SettingsViewModel()
+    public SettingsViewModel(SettingsStore store)
     {
-        _settingsPath = AppSettings.GetSettingsFilePath();
-        LoadSettings();
+        _store = store;
+        var settings = store.Current;
+        SteamGridDbApiKey = settings.SteamGridDbApiKey;
+        DetectEpic = settings.DetectEpic;
+        DetectGog = settings.DetectGog;
+        DetectUbisoft = settings.DetectUbisoft;
+        DetectEa = settings.DetectEa;
+        DetectBattleNet = settings.DetectBattleNet;
+        DetectRockstar = settings.DetectRockstar;
+        DetectXbox = settings.DetectXbox;
+        CustomScanDirectories = new(settings.CustomScanDirectories);
+        StatusMessage = store.LoadError ?? "";
     }
 
-    private void LoadSettings()
+    public async Task RefreshProfilesAsync()
     {
         try
         {
-            if (File.Exists(_settingsPath))
+            var ids = await Task.Run(() => SteamPathResolver.GetUserIds(_store.Current.SteamInstallPath));
+            foreach (var id in ids.Concat(_store.Current.SelectedProfiles ?? []).Distinct().Order())
             {
-                var json = File.ReadAllText(_settingsPath);
-                var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                var settings = JsonSerializer.Deserialize<AppSettings>(json, options);
-                if (settings != null)
-                {
-                    SteamGridDbApiKey = settings.SteamGridDbApiKey;
-                    IncludeUninstalledGames = settings.IncludeUninstalledGames;
-                    DetectEpic = settings.DetectEpic;
-                    DetectGog = settings.DetectGog;
-                    DetectUbisoft = settings.DetectUbisoft;
-                    DetectEa = settings.DetectEa;
-                    DetectBattleNet = settings.DetectBattleNet;
-                    DetectRockstar = settings.DetectRockstar;
-                    DetectXbox = settings.DetectXbox;
-                    CustomScanDirectories = new ObservableCollection<string>(settings.CustomScanDirectories);
-                }
+                if (Profiles.All(profile => profile.Id != id))
+                    Profiles.Add(new SteamProfileChoice(id, _store.Current.SelectedProfiles?.Contains(id) == true));
             }
+            if (Profiles.Count == 0) StatusMessage = "No Steam profiles found. Sign in to Steam first.";
         }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Error loading settings: {ex.Message}";
-        }
+        catch (Exception ex) { StatusMessage = $"Could not load Steam profiles. {ex.Message}"; }
     }
 
     [RelayCommand]
@@ -92,23 +86,20 @@ public partial class SettingsViewModel : ViewModelBase
     {
         try
         {
-            var settings = new AppSettings
+            _store.Save(settings =>
             {
-                SteamGridDbApiKey = SteamGridDbApiKey,
-                IncludeUninstalledGames = IncludeUninstalledGames,
-                DetectEpic = DetectEpic,
-                DetectGog = DetectGog,
-                DetectUbisoft = DetectUbisoft,
-                DetectEa = DetectEa,
-                DetectBattleNet = DetectBattleNet,
-                DetectRockstar = DetectRockstar,
-                DetectXbox = DetectXbox,
-                CustomScanDirectories = CustomScanDirectories.ToList()
-            };
-
-            var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(_settingsPath, json);
-            
+                settings.SteamGridDbApiKey = SteamGridDbApiKey.Trim();
+                if (Profiles.Count != 0)
+                    settings.SelectedProfiles = Profiles.Where(p => p.Selected).Select(p => p.Id).ToList();
+                settings.DetectEpic = DetectEpic;
+                settings.DetectGog = DetectGog;
+                settings.DetectUbisoft = DetectUbisoft;
+                settings.DetectEa = DetectEa;
+                settings.DetectBattleNet = DetectBattleNet;
+                settings.DetectRockstar = DetectRockstar;
+                settings.DetectXbox = DetectXbox;
+                settings.CustomScanDirectories = CustomScanDirectories.ToList();
+            });
             StatusMessage = "Settings saved successfully.";
         }
         catch (Exception ex)
@@ -208,4 +199,10 @@ public partial class SettingsViewModel : ViewModelBase
             CustomScanDirectories.Remove(path);
         }
     }
+}
+
+public sealed class SteamProfileChoice(string id, bool selected)
+{
+    public string Id { get; } = id;
+    public bool Selected { get; set; } = selected;
 }

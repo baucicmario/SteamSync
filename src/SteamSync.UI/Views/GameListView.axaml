@@ -10,18 +10,21 @@
              x:CompileBindings="False">
 
   <Grid RowDefinitions="Auto, *, Auto, Auto, Auto">
-    
+
     <!-- Top Action Bar (Responsive WrapPanel) -->
     <Border Grid.Row="0" Background="#1f1f24" BorderThickness="1" BorderBrush="#2e2e38" CornerRadius="8" Padding="8,6" Margin="0,0,0,12">
       <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
         <!-- Detection & Sync Actions -->
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="2,4,8,4">
-          <Button Command="{Binding DetectGamesCommand}" IsEnabled="{Binding !IsBusy}" 
+          <Button Command="{Binding DetectGamesCommand}" IsEnabled="{Binding !IsBusy}"
                   Content="🔍 Detect Games" Classes="accent" Padding="14,8" CornerRadius="6" FontWeight="SemiBold"/>
-          <Button Command="{Binding SyncToSteamCommand}" IsEnabled="{Binding !IsBusy}" 
+          <Button Command="{Binding FullRescanCommand}" IsEnabled="{Binding !IsBusy}"
+                  Content="Full rescan" ToolTip.Tip="Read local manifests again, keeping your saved matches."/>
+          <Button Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}" Content="Cancel"/>
+          <Button Command="{Binding SyncToSteamCommand}" IsEnabled="{Binding !IsBusy}"
                   Content="☁ Sync to Steam" Background="#0284c7" Foreground="White" Padding="14,8" CornerRadius="6" FontWeight="SemiBold"/>
-          <Button Command="{Binding ForceSyncCommand}" IsEnabled="{Binding !IsBusy}" 
-                  Content="⚡ Force Sync" Background="#7c3aed" Foreground="White" Padding="12,8" CornerRadius="6"/>
+          <Button Command="{Binding ForceSyncCommand}" IsEnabled="{Binding !IsBusy}"
+                  ToolTip.Tip="Closes Steam, including forced exit if necessary. Save active games first." Content="⚡ Force Sync" Background="#7c3aed" Foreground="White" Padding="12,8" CornerRadius="6"/>
         </StackPanel>
 
         <!-- Divider -->
@@ -29,9 +32,9 @@
 
         <!-- Selection Controls -->
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="2,4,8,4">
-          <Button Command="{Binding SelectAllCommand}" Content="☑ Select All" Padding="10,8" 
+          <Button IsEnabled="{Binding !IsBusy}" Command="{Binding SelectAllCommand}" Content="☑ Select All" Padding="10,8"
                   Background="#2d2d36" Foreground="#e0e0ea" CornerRadius="6"/>
-          <Button Command="{Binding DeselectAllCommand}" Content="☐ Deselect All" Padding="10,8" 
+          <Button IsEnabled="{Binding !IsBusy}" Command="{Binding DeselectAllCommand}" Content="☐ Deselect All" Padding="10,8"
                   Background="#2d2d36" Foreground="#e0e0ea" CornerRadius="6"/>
         </StackPanel>
 
@@ -40,8 +43,8 @@
 
         <!-- Uninstalled Games Toggle -->
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="2,4,8,4" VerticalAlignment="Center">
-          <CheckBox IsChecked="{Binding IncludeUninstalledGames}" 
-                    Content="Include Uninstalled (B&amp;W)" 
+          <CheckBox IsEnabled="{Binding !IsBusy}" IsChecked="{Binding IncludeUninstalledGames}"
+                    Content="Show owned but uninstalled games"
                     Foreground="#e0e0ea"
                     FontSize="12"
                     FontWeight="Medium"
@@ -52,10 +55,17 @@
         <!-- Divider -->
         <Border Width="1" Height="22" Background="#383844" Margin="2,4,8,4" VerticalAlignment="Center"/>
 
+        <CheckBox IsChecked="{Binding ReviewOnly}" Margin="2,4,8,4" Content="Needs match review"
+                  ToolTip.Tip="Show only unresolved matches and possible folder moves."/>
         <!-- Maintenance / Danger -->
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="2,4,4,4">
-          <Button Command="{Binding ClearDatabaseCommand}" IsEnabled="{Binding !IsBusy}" 
+          <Button Command="{Binding ClearDatabaseCommand}" IsVisible="{Binding !ConfirmingClear}" IsEnabled="{Binding !IsBusy}"
                   Content="🗑 Clear Database" Background="#b91c1c" Foreground="White" Padding="12,8" CornerRadius="6"/>
+          <TextBlock IsVisible="{Binding ConfirmingClear}" MaxWidth="310" TextWrapping="Wrap" Foreground="#fbbf24"
+                     Text="Remove all saved games, selections and manual edits? Full rescan keeps them."/>
+          <Button IsVisible="{Binding ConfirmingClear}" Command="{Binding CancelClearCommand}" Content="Cancel"/>
+          <Button IsVisible="{Binding ConfirmingClear}" Command="{Binding ConfirmClearCommand}" Content="Clear permanently"
+                  Background="#b91c1c" Foreground="White"/>
         </StackPanel>
       </WrapPanel>
     </Border>
@@ -64,7 +74,7 @@
     <Border Grid.Row="1" BorderThickness="1" BorderBrush="#2e2e38" CornerRadius="8" ClipToBounds="True" Background="#18181c">
       <Grid RowDefinitions="Auto, *">
         <!-- Column Headers -->
-        <Grid Grid.Row="0" ColumnDefinitions="44, 100, *, 65, 65, 48, 120" Background="#222228" Height="36">
+        <Grid Grid.Row="0" ColumnDefinitions="44, 90, *, 65, 65, 44, 100, 146" Background="#222228" Height="36">
           <Button Grid.Column="0" Command="{Binding SortCommand}" CommandParameter="Selected" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
             <TextBlock Text="✓" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
@@ -78,7 +88,7 @@
             <TextBlock Text="Installed" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
           <Button Grid.Column="4" Command="{Binding SortCommand}" CommandParameter="Artwork" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
-            <TextBlock Text="Artwork" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
+            <TextBlock Text="Artwork" ToolTip.Tip="All artwork present across selected profiles at last sync" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
           <Button Grid.Column="5" Command="{Binding SortCommand}" CommandParameter="VR" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center" ToolTip.Tip="Include in Steam VR Library">
             <TextBlock Text="VR" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
@@ -86,22 +96,68 @@
           <Button Grid.Column="6" Command="{Binding SortCommand}" CommandParameter="AppID" Background="Transparent" Padding="8,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
             <TextBlock Text="Steam AppID" VerticalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
+          <Border Grid.Column="7" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+            <TextBlock Text="Action" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
+          </Border>
         </Grid>
 
         <!-- Game Items -->
         <ListBox Grid.Row="1" ItemsSource="{Binding Games}" Background="Transparent">
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <Grid ColumnDefinitions="44, 100, *, 65, 65, 48, 120" Margin="0,2">
+              <Grid IsEnabled="{Binding !$parent[UserControl].DataContext.IsBusy}" ColumnDefinitions="44, 90, *, 65, 65, 44, 100, 146" Margin="0,2" Background="Transparent">
+                <Grid.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="✏️ Edit Game Details..."
+                              Command="{Binding $parent[UserControl].DataContext.EditGameCommand}"
+                              CommandParameter="{Binding}" />
+                    <MenuItem Header="🔍 Quick Browse Executable..."
+                              Command="{Binding $parent[UserControl].DataContext.BrowseExeForGameCommand}"
+                              CommandParameter="{Binding}" />
+                    <Separator />
+                    <MenuItem Header="📁 Open Containing Folder"
+                              Command="{Binding $parent[UserControl].DataContext.OpenContainingFolderCommand}"
+                              CommandParameter="{Binding}" />
+                    <MenuItem Header="🚀 Locate Executable in Explorer"
+                              Command="{Binding $parent[UserControl].DataContext.OpenExeLocationCommand}"
+                              CommandParameter="{Binding}" />
+                    <Separator />
+                    <MenuItem Header="🗑 Delete from Database"
+                              Command="{Binding $parent[UserControl].DataContext.DeleteGameCommand}"
+                              CommandParameter="{Binding}" />
+                  </ContextMenu>
+                </Grid.ContextMenu>
+
                 <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 <Border Grid.Column="1" Background="#26262e" CornerRadius="4" Padding="6,2" Margin="4,0" HorizontalAlignment="Left" VerticalAlignment="Center">
                   <TextBlock Text="{Binding Platform}" Foreground="#b4b4c2" FontSize="11" FontWeight="Medium"/>
                 </Border>
-                <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" Margin="8,0" FontSize="13" Foreground="#f4f4f6" TextTrimming="CharacterEllipsis"/>
+                <DockPanel Grid.Column="2">
+                  <TextBlock DockPanel.Dock="Right" Text="⚠" ToolTip.Tip="Check match or possible folder move" IsVisible="{Binding NeedsMatchReview}" Foreground="#fbbf24" VerticalAlignment="Center"/>
+                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" VerticalAlignment="Center" Margin="8,0" FontSize="13" Foreground="#f4f4f6" TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
                 <TextBlock Grid.Column="3" Text="{Binding IsInstalled}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
                 <TextBlock Grid.Column="4" Text="{Binding ArtworkCached}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
                 <CheckBox Grid.Column="5" IsChecked="{Binding IsVR}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 <TextBlock Grid.Column="6" Text="{Binding SteamAppId}" VerticalAlignment="Center" Margin="8,0" Foreground="#60a5fa" FontSize="12" FontFamily="Consolas, monospace"/>
+
+                <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Button Command="{Binding $parent[UserControl].DataContext.FixMatchCommand}"
+                          CommandParameter="{Binding}" Content="Fix Match" FontSize="11" Padding="8,4"
+                          ToolTip.Tip="Search SteamGridDB, preview covers or reset the match."/>
+                  <Button
+                        Command="{Binding $parent[UserControl].DataContext.EditGameCommand}"
+                        CommandParameter="{Binding}"
+                        Content="✏️ Edit"
+                        Padding="8,3"
+                        FontSize="11"
+                        Background="#2a2a34"
+                        Foreground="#e0e0ea"
+                        CornerRadius="4"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        ToolTip.Tip="Edit game details, executable path, arguments, and AppID"/>
+                </StackPanel>
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
@@ -110,7 +166,7 @@
     </Border>
 
     <!-- Progress Bar (full width) -->
-    <ProgressBar Grid.Row="2" Value="{Binding SyncProgress}" Height="6" Margin="0,8,0,4" IsVisible="{Binding IsBusy}" 
+    <ProgressBar Grid.Row="2" Value="{Binding SyncProgress}" Height="6" Margin="0,8,0,4" IsVisible="{Binding IsBusy}"
                  Foreground="#0284c7" Background="#26262e" CornerRadius="3"/>
 
     <!-- Status Footer -->
@@ -121,12 +177,12 @@
           <!-- Platform Sync Indicator -->
           <Border Background="#0284c7" CornerRadius="4" Padding="8,3"
                   IsVisible="{Binding IsSyncingPlatformVisible}">
-            <TextBlock Text="{Binding CurrentSyncPlatform, StringFormat='Syncing: {0}'}" 
+            <TextBlock Text="{Binding CurrentSyncPlatform, StringFormat='Syncing: {0}'}"
                        Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
           </Border>
           <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" Foreground="#c8c8d2" FontSize="12" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
-        
+
         <!-- Log action buttons -->
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="8,0,0,0">
           <Button Command="{Binding ToggleLogPanelCommand}" Content="📋 Logs" Padding="10,5" Background="#2d2d36" Foreground="#e0e0ea" FontSize="11" CornerRadius="4"/>
@@ -135,7 +191,7 @@
         </StackPanel>
       </Grid>
     </Border>
-    
+
     <!-- Log Panel (collapsible) -->
     <Border Grid.Row="4" Background="#121215" BorderThickness="1" BorderBrush="#2e2e38" CornerRadius="6"
             IsVisible="{Binding IsLogPanelVisible}" Height="200" Margin="0,2,0,0">
@@ -143,13 +199,13 @@
         <ItemsControl ItemsSource="{Binding Logger.LogLines}">
           <ItemsControl.ItemTemplate>
             <DataTemplate>
-              <TextBlock Text="{Binding}" FontFamily="Consolas, Courier New, monospace" FontSize="11" 
+              <TextBlock Text="{Binding}" FontFamily="Consolas, Courier New, monospace" FontSize="11"
                          Foreground="#d4d4d8" Margin="8,2" TextWrapping="NoWrap"/>
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
     </Border>
-    
+
   </Grid>
 </UserControl>

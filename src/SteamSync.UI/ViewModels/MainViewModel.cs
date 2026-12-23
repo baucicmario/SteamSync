@@ -1,10 +1,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using SteamSync.Core.Artwork;
+using System.Threading.Tasks;
 using SteamSync.Core.Data;
-using SteamSync.Core.Detection;
 using SteamSync.Core.Logging;
-using SteamSync.Core.Steam;
 using SteamSync.Core.Models;
 
 namespace SteamSync.UI.ViewModels;
@@ -25,56 +23,34 @@ public partial class MainViewModel : ViewModelBase
         {
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
-                loggerRef?.LogLines.Add(line);
+                if (loggerRef != null)
+                {
+                    loggerRef.LogLines.Add(line);
+                    if (loggerRef.LogLines.Count > 300)
+                    {
+                        loggerRef.LogLines.RemoveAt(0);
+                    }
+                }
             });
         });
         var logger = loggerRef;
 
-        // Dependency Injection setup (manual for simplicity in Avalonia)
-        var detectionService = new GameDetectionService(logger);
-        var injectorService = new SteamInjectorService(logger);
-        
-        var db = new SteamSyncDbContext();
-        var gameRepo = new GameRepository(db);
-        
-        // Read API key for client init
-        var settings = ReadSettings();
-        var client = new SteamGridDbClient(settings.SteamGridDbApiKey);
-        var artworkManager = new ArtworkManager(client, logger);
-        var uninstalledImageProcessor = new UninstalledImageProcessor(client, logger, gameRepo);
-
-        _gameListViewModel = new GameListViewModel(detectionService, injectorService, artworkManager, gameRepo, uninstalledImageProcessor, logger);
-        _settingsViewModel = new SettingsViewModel();
-
-        // Default view
+        var settings = new SettingsStore(AppSettings.GetSettingsFilePath());
+        _settingsViewModel = new SettingsViewModel(settings);
+        _gameListViewModel = new GameListViewModel(settings, AppSettings.GetAppDataDirectory(), logger);
         _currentPage = _gameListViewModel;
+        _ = _gameListViewModel.LoadAsync();
     }
 
-    [RelayCommand]
-    private void NavigateToGames()
-    {
-        CurrentPage = _gameListViewModel;
-    }
+    public Task ShutdownAsync() => _gameListViewModel.ShutdownAsync();
 
     [RelayCommand]
-    private void NavigateToSettings()
+    private void NavigateToGames() => CurrentPage = _gameListViewModel;
+
+    [RelayCommand]
+    private async Task NavigateToSettingsAsync()
     {
         CurrentPage = _settingsViewModel;
-    }
-
-    private AppSettings ReadSettings()
-    {
-        var path = AppSettings.GetSettingsFilePath();
-        if (System.IO.File.Exists(path))
-        {
-            try
-            {
-                var json = System.IO.File.ReadAllText(path);
-                var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                return System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json, options) ?? new AppSettings();
-            }
-            catch { return new AppSettings(); }
-        }
-        return new AppSettings();
+        await _settingsViewModel.RefreshProfilesAsync();
     }
 }
