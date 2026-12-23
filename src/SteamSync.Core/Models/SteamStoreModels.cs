@@ -8,7 +8,7 @@ public class SteamStoreSearchResponse
     public int Total { get; set; }
 
     [JsonPropertyName("items")]
-    public List<SteamStoreSearchItem> Items { get; set; } = new();
+    public required List<SteamStoreSearchItem> Items { get; set; }
 }
 
 public class SteamStoreSearchItem
@@ -35,7 +35,7 @@ public class SteamStoreAppDetailsData
     public string Type { get; set; } = string.Empty;
 
     [JsonPropertyName("categories")]
-    public List<SteamStoreCategory> Categories { get; set; } = new();
+    public List<SteamStoreCategory>? Categories { get; set; }
 }
 
 public class SteamStoreCategory

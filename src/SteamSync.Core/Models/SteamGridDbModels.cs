@@ -18,6 +18,9 @@ public class SteamGridDbSearchResponse
 
 public class SteamGridDbGame
 {
+    [JsonPropertyName("release_date")]
+    public long? ReleaseDate { get; set; }
+
     [JsonPropertyName("id")]
     public int Id { get; set; }
 
@@ -44,9 +47,6 @@ public class SteamGridDbImage
 
     [JsonPropertyName("score")]
     public int Score { get; set; }
-
-    [JsonPropertyName("style")]
-    public string Style { get; set; } = string.Empty;
 
     [JsonPropertyName("width")]
     public int Width { get; set; }

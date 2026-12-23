@@ -8,14 +8,15 @@ namespace SteamSync.Core.Tests;
 public class ArtworkManagerTests
 {
     [Fact]
-    public void IsArtworkCached_ReturnsFalse_ForZeroAppId()
+    public void RefreshArtworkStatus_ReturnsFalse_ForZeroAppId()
     {
-        var result = ArtworkManager.IsArtworkCached(0);
-        Assert.False(result);
+        var game = new DetectedGame { ArtworkCached = true };
+        MediaService.RefreshArtworkStatus([game], []);
+        Assert.False(game.ArtworkCached);
     }
 
     [Fact]
-    public void CheckArtworkCached_ComputesAppIdIfMissing()
+    public void RefreshArtworkStatus_DoesNotCreateAMissingGridOrChangeIdentity()
     {
         var game = new DetectedGame
         {
@@ -26,11 +27,11 @@ public class ArtworkManagerTests
 
         Assert.Equal(0u, game.SteamAppId);
 
-        _ = ArtworkManager.CheckArtworkCached(game);
-
-        var expectedAppId = AppIdGenerator.GenerateShortcutAppId(game.ExePath, game.Title);
-        Assert.Equal(expectedAppId, game.SteamAppId);
-        Assert.NotEqual(0u, game.SteamAppId);
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        MediaService.RefreshArtworkStatus([game], [directory]);
+        Assert.False(Directory.Exists(directory));
+        Assert.Equal(0u, game.SteamAppId);
+        Assert.False(game.ArtworkCached);
     }
 
     [Fact]
