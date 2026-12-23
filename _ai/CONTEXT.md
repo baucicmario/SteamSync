@@ -4,6 +4,7 @@
 
 | Path | Layer | Purpose |
 |---|---|---|
+| `checkpoint.md` (local, optional) | Current task | Check immediately after root rules. See [recovery and handoff](workflows/session.md#recovery) |
 | [status.md](status.md) | L4 (live state) | Current state, baseline, blockers, next action |
 | [tasks.md](tasks.md) | L4 (work index) | Active Stage 1–6 roadmap & `V2-*` IDs |
 | [open-questions.md](open-questions.md) | L4 (open items) | Pending owner decisions & `UNKNOWN` items |

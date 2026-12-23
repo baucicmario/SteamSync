@@ -15,6 +15,7 @@ $icmDocs = @(
     '_ai\decisions.md',
     '_ai\rules\working-principles.md',
     '_ai\workflows\CONTEXT.md',
+    '_ai\workflows\session.md',
     '_ai\workflows\bug-fix.md',
     '_ai\workflows\feature-or-detector.md',
     '_ai\workflows\review-and-verify.md',
@@ -40,6 +41,10 @@ $extraDocs = @(
     'docs\PERFORMANCE.md'
 )
 
+$snapshot = '_ai\checkpoint.md'
+if (Test-Path -LiteralPath (Join-Path $root $snapshot) -PathType Leaf) {
+    $icmDocs += $snapshot
+}
 $allDocs = $icmDocs + $extraDocs
 $broken = 0
 $caseErr = 0
@@ -106,7 +111,7 @@ if ($secretHits) {
 }
 
 Write-Output '=== 4. TOKEN BUDGET ESTIMATE (bytes/4) ==='
-$bundle = @('AGENTS.md','_ai\status.md','_ai\tasks.md','_ai\workflows\bug-fix.md','src\SteamSync.Core\CONTEXT.md','tests\SteamSync.Core.Tests\CONTEXT.md')
+$bundle = @('AGENTS.md',$snapshot,'_ai\status.md','_ai\tasks.md','_ai\workflows\CONTEXT.md','_ai\workflows\bug-fix.md','src\SteamSync.Core\CONTEXT.md','tests\SteamSync.Core.Tests\CONTEXT.md')
 $bTok = 0
 foreach ($rel in $icmDocs) {
     $len = (Get-Item (Join-Path $root $rel)).Length
@@ -114,7 +119,7 @@ foreach ($rel in $icmDocs) {
     if ($bundle -contains $rel) { $bTok += $tok }
     Write-Output ("{0,-42} {1,5} B  ~{2,4} tok" -f $rel, $len, $tok)
 }
-Write-Output "Bug-fix cold-start bundle (no source yet): ~$bTok tokens (ICM step target: 2,000-8,000 total)"
+Write-Output "Bug-fix startup (excluding selective session sections and source): ~$bTok tokens (ICM step target: 2,000-8,000 total)"
 
 if ($broken -gt 0 -or $caseErr -gt 0) {
     exit 1

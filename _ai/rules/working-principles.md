@@ -27,7 +27,7 @@
   - `OUTDATED` — superseded by current implementation.
   - `UNKNOWN` — insufficient evidence (ask or record in `open-questions.md`).
 - Never mark a check `PASS` unless you actually executed it in the current session. Use `NOT_VERIFIED` when skipped or unavailable.
-- Pause and ask the user whenever a decision affects correctness, data integrity, public behavior, dependency upgrades, `TargetFramework`, schema versions, or anything in [open-questions.md](../open-questions.md).
+- Preserve root gates. Escalate unresolved material choices about correctness, integrity or public behavior and blocking [open questions](../open-questions.md). Reuse applicable explicit approvals.
 
 ## 4. Instruction Authority Hierarchy
 
@@ -42,5 +42,4 @@
 
 ## 5. Session Start & End Protocol
 
-- **Start:** Read `AGENTS.md` → `_ai/status.md` → workflow contract → relevant component `CONTEXT.md` → target files only.
-- **End (for substantial tasks):** Inspect actual changes, run applicable build/test checks, update `_ai/status.md` (and `_ai/tasks.md` / `_ai/decisions.md` / `_ai/open-questions.md` if affected), and report exact results + next authorized action.
+Follow [root startup and response limits](../../AGENTS.md) and [session recovery](../workflows/session.md#recovery). Inspect actual changes and run applicable checks before closing. Record lasting facts only in authorized canonical files.

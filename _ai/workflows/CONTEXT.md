@@ -1,6 +1,6 @@
 # Workflows — Task-Type Routing
 
-Pick the **one** contract matching your task before modifying files. Do not invent undocumented workflows or expand scope mid-task.
+After [root startup](../../AGENTS.md), use the [session workflow](session.md) for recovery, checkpoint maintenance, concise replies and optional delegation. Its administrative checkpoint exception applies across contracts unless all writes are forbidden. Apply the matching contract to each authorized subtask.
 
 | Task Type | Contract | Default Allowed Scope |
 |---|---|---|
@@ -9,4 +9,4 @@ Pick the **one** contract matching your task before modifying files. Do not inve
 | Read-only audit, code review, or baseline check | [review-and-verify.md](review-and-verify.md) | **Read-only** (zero edits to source/tests/config) |
 | Docs-only update | Follow [AGENTS.md](../../AGENTS.md) rules | Only specified markdown files; verify links and facts against code |
 
-If a task spans multiple types or hits an unresolved choice in [../open-questions.md](../open-questions.md), stop and confirm scope with the user first.
+At any stop condition pause only dependent work. Honor existing approvals and ask only for missing authority or a necessary unresolved [decision](../open-questions.md). Never expand scope.

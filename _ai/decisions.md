@@ -27,6 +27,9 @@
 - **Decision:** Tightened `AGENTS.md`, `_ai/status.md`, `_ai/tasks.md`, L2 workflows (`Inputs`/`Scope`/`Outputs`/`Steps`/`Checkpoint`), and component `CONTEXT.md` files to cut cold-start overhead by ~40%, and added read-only `_ai/scripts/verify-context.ps1` for deterministic link/case/secret/budget checks.
 - **Explicitly rejected (not suited to brownfield C#):** `stages/01-.../input|output` conveyor-belt folders (designed for linear content pipelines, not random-access codebases), a duplicate root `CONTEXT.md` beside auto-loaded `AGENTS.md`, and a separate `memory/` folder duplicating `_ai/decisions.md` + `_ai/status.md`.
 
+### DEC-006 — Local task continuity
+- **2026-12-23 · APPROVED by owner.** Keep one ignored, client-independent [working snapshot](workflows/session.md#snapshot) separate from durable ICM records. Primary checkpoint maintenance alone is allowed in read-only reviews unless all writes are forbidden. Optional workers inherit scope and cannot approve or coordinate work.
+
 ## OBSERVED — Existing Product Architecture Choices
 
 *(Original historical reasoning is `UNKNOWN` unless explicitly recorded in docs; evidence points to current code.)*

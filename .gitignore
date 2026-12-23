@@ -62,3 +62,8 @@ appsettings.local.json
 /.local-reports/
 /CODEBASE_AUDIT.md
 /CODEBASE_REVIEW_V2.md
+
+# Local AI task snapshot, atomic staging and interrupted task archives
+/_ai/checkpoint.md
+/_ai/checkpoint.md.*.tmp
+/_ai/checkpoint.archive-*.md
