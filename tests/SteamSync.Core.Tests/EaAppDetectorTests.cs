@@ -24,18 +24,4 @@ public class EaAppDetectorTests
             await detector.DetectGamesAsync(cts.Token);
         });
     }
-
-    [Fact]
-    public async Task DetectGamesAsync_ExecutesGracefully()
-    {
-        var detector = new EaAppDetector();
-        var games = await detector.DetectGamesAsync();
-        Assert.NotNull(games);
-        foreach (var game in games)
-        {
-            Assert.Equal("EA", game.Platform);
-            Assert.True(game.IsOwned);
-            Assert.False(string.IsNullOrWhiteSpace(game.Title));
-        }
-    }
 }

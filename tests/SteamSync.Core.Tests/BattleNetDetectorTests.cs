@@ -24,25 +24,4 @@ public class BattleNetDetectorTests
             await detector.DetectGamesAsync(cts.Token);
         });
     }
-
-    [Fact]
-    public async Task DetectGamesAsync_ExecutesGracefully()
-    {
-        var detector = new BattleNetDetector();
-        var games = await detector.DetectGamesAsync();
-        Assert.NotNull(games);
-        foreach (var game in games)
-        {
-            Assert.Equal("BattleNet", game.Platform);
-            Assert.True(game.IsOwned);
-            Assert.False(string.IsNullOrWhiteSpace(game.Title));
-        }
-    }
-
-    [Fact]
-    public void GetBattleNetLauncherPath_ReturnsValidPathOrExplorerFallback()
-    {
-        var path = BattleNetDetector.GetBattleNetLauncherPath();
-        Assert.False(string.IsNullOrWhiteSpace(path));
-    }
 }

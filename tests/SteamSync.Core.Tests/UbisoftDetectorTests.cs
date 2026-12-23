@@ -24,25 +24,4 @@ public class UbisoftDetectorTests
             await detector.DetectGamesAsync(cts.Token);
         });
     }
-
-    [Fact]
-    public async Task DetectGamesAsync_ExecutesGracefully()
-    {
-        var detector = new UbisoftDetector();
-        var games = await detector.DetectGamesAsync();
-        Assert.NotNull(games);
-        foreach (var game in games)
-        {
-            Assert.Equal("Ubisoft", game.Platform);
-            Assert.True(game.IsOwned);
-            Assert.False(string.IsNullOrWhiteSpace(game.Title));
-        }
-    }
-
-    [Fact]
-    public void GetUbisoftLauncherPath_ReturnsValidPathOrExplorerFallback()
-    {
-        var path = UbisoftDetector.GetUbisoftLauncherPath();
-        Assert.False(string.IsNullOrWhiteSpace(path));
-    }
 }

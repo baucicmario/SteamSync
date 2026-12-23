@@ -14,7 +14,7 @@ public class GogExecutableGeneratorTests : IDisposable
     {
         _tempDirectory = Path.Combine(Path.GetTempPath(), "SteamSyncTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDirectory);
-        _logger = new SyncLogger();
+        _logger = new SyncLogger(false);
     }
 
     [Fact]

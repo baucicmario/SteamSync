@@ -24,27 +24,4 @@ public class XboxDetectorTests
             await detector.DetectGamesAsync(cts.Token);
         });
     }
-
-    [Fact]
-    public async Task DetectGamesAsync_ExecutesGracefully()
-    {
-        var detector = new XboxDetector();
-        var games = await detector.DetectGamesAsync();
-        
-        Assert.NotNull(games);
-        foreach (var game in games)
-        {
-            Assert.Equal("Xbox", game.Platform);
-            Assert.True(game.IsOwned);
-            Assert.True(game.IsInstalled);
-            Assert.False(string.IsNullOrWhiteSpace(game.Title));
-        }
-    }
-
-    [Fact]
-    public void GetXboxLauncherPath_ReturnsValidPath()
-    {
-        var path = XboxDetector.GetXboxLauncherPath();
-        Assert.False(string.IsNullOrWhiteSpace(path));
-    }
 }

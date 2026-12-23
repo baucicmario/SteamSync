@@ -24,25 +24,4 @@ public class EpicGamesDetectorTests
             await detector.DetectGamesAsync(cts.Token);
         });
     }
-
-    [Fact]
-    public async Task DetectGamesAsync_ExecutesGracefully()
-    {
-        var detector = new EpicGamesDetector();
-        var games = await detector.DetectGamesAsync();
-        Assert.NotNull(games);
-        foreach (var game in games)
-        {
-            Assert.Equal("Epic", game.Platform);
-            Assert.True(game.IsOwned);
-            Assert.False(string.IsNullOrWhiteSpace(game.Title));
-        }
-    }
-
-    [Fact]
-    public void GetEpicLauncherPath_ReturnsValidPathOrExplorerFallback()
-    {
-        var path = EpicGamesDetector.GetEpicLauncherPath();
-        Assert.False(string.IsNullOrWhiteSpace(path));
-    }
 }

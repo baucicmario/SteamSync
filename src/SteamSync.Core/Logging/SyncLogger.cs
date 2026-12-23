@@ -11,7 +11,7 @@ public class SyncLogger
 {
     private readonly object _lock = new();
     private readonly List<string> _logLines = new();
-    private readonly string _logFilePath;
+    private readonly string? _logFilePath;
     private readonly Action<string>? _uiDispatcher;
 
     /// <summary>
@@ -33,13 +33,17 @@ public class SyncLogger
         }
     }
 
+    public SyncLogger(bool writeToDisk) : this(null, writeToDisk) { }
+
     /// <summary>
     /// Creates a new SyncLogger.
     /// </summary>
     /// <param name="uiDispatcher">Optional callback to marshal log additions to the UI thread.</param>
-    public SyncLogger(Action<string>? uiDispatcher = null)
+    public SyncLogger(Action<string>? uiDispatcher = null, bool writeToDisk = true)
     {
         _uiDispatcher = uiDispatcher;
+
+        if (!writeToDisk) return;
 
         var appData = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -66,15 +70,15 @@ public class SyncLogger
 
         lock (_lock)
         {
+            if (_logLines.Count >= 5000) _logLines.RemoveRange(0, 500);
             _logLines.Add(line);
+            if (_logFilePath != null)
+            {
+                try { File.AppendAllText(_logFilePath, line + Environment.NewLine); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
-
-        // Write to file
-        try
-        {
-            File.AppendAllText(_logFilePath, line + Environment.NewLine);
-        }
-        catch { }
 
         // Update observable collection (UI thread)
         if (_uiDispatcher != null)
@@ -83,8 +87,11 @@ public class SyncLogger
         }
         else
         {
-            // Fallback: try direct add (works if called from UI thread)
-            try { LogLines.Add(line); } catch { }
+            lock (_lock)
+            {
+                if (LogLines.Count >= 300) LogLines.RemoveAt(0);
+                LogLines.Add(line);
+            }
         }
 
         System.Diagnostics.Debug.WriteLine(line);
