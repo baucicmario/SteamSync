@@ -32,6 +32,8 @@
 
 ## OBSERVED — Existing Product Architecture Choices
 
+- **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.
+
 *(Original historical reasoning is `UNKNOWN` unless explicitly recorded in docs; evidence points to current code.)*
 
 - **Two-project split (`SteamSync.Core` + `SteamSync.UI`) + isolated `SteamSync.Core.Tests`:** Native C# library + Avalonia 12.1.1 MVVM UI without a DI container or MediatR. *Evidence:* `SteamSync.sln`, `src/SteamSync.Core/LibraryWorkflow.cs`, `src/SteamSync.UI/ViewModels/MainViewModel.cs`.

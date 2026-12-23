@@ -20,6 +20,93 @@ public sealed class LibraryTests : IDisposable
     };
 
     [Fact]
+    public void StaleMediaAndEditorCannotUndoMoreRecentChanges()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var repo = new GameRepository(db);
+        var game = Game("1");
+        repo.Upsert(game);
+        var stale = repo.GetById(game.Id)!;
+        game.SetGridMatch(123);
+        repo.Update(game);
+        repo.SavePreferences([(game.Id, false, true)]);
+        stale.SteamGridDbId = 456;
+        stale.ArtworkCached = true;
+        Assert.Throws<InvalidOperationException>(() => repo.SaveMediaResults([stale]));
+        var saved = repo.GetById(game.Id)!;
+        Assert.Equal(123, saved.ManualMatchId);
+        Assert.Equal(123, saved.SteamGridDbId);
+        Assert.False(saved.IsSelected);
+        Assert.True(saved.ManualVR);
+        Assert.False(saved.ArtworkCached);
+
+        var editor = repo.GetById(game.Id)!;
+        saved.StoreChecked = true;
+        saved.OfficialSteamAppId = 77;
+        repo.SaveMediaResults([saved]);
+        editor.Title = "Stale edit";
+        Assert.Throws<InvalidOperationException>(() => repo.Update(editor));
+        Assert.Equal(77u, repo.GetById(game.Id)!.OfficialSteamAppId);
+    }
+
+    [Fact]
+    public void LegacyBlankArgumentsDoNotIdentifyUninstalledEdition()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var repo = new GameRepository(db);
+        var first = Game("old", false);
+        first.SetGridMatch(123);
+        repo.Upsert(first);
+        using var command = db.Connection.CreateCommand();
+        command.CommandText = "UPDATE Games SET SourceId='', LaunchArguments='', LastSynced='bad', RetryAfterUtc='bad'";
+        command.ExecuteNonQuery();
+        var next = Game("new", false);
+        next.LaunchArguments = "";
+        repo.Upsert(next);
+        var saved = repo.GetById(first.Id)!;
+        Assert.Null(saved.LastSynced);
+        Assert.Null(saved.RetryAfterUtc);
+        Assert.Equal(123, saved.ManualMatchId);
+        Assert.NotEqual(first.Id, next.Id);
+        Assert.Null(next.ManualMatchId);
+        saved.Title = "Recovered";
+        repo.Update(saved);
+        Assert.Equal("Recovered", repo.GetById(first.Id)!.Title);
+    }
+
+    [Fact]
+    public void ReconcilePrefersInstalledAndRejectsSharedIdsWithoutPartialChanges()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var repo = new GameRepository(db);
+        var installed = Game("a");
+        installed.SteamAppId = 72;
+        repo.Reconcile([Game("A", false), installed], ["GOG"]);
+        Assert.True(Assert.Single(repo.GetAll()).IsInstalled);
+        var conflict = Game("b");
+        conflict.SteamAppId = 72;
+        Assert.Throws<InvalidDataException>(() => repo.UpsertMany([Game("c"), conflict]));
+        Assert.Equal(72u, Assert.Single(repo.GetAll()).SteamAppId);
+    }
+
+    [Fact]
+    public void UnscannedCustomRootDoesNotImplyFolderMove()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var repo = new GameRepository(db);
+        var a = Game("a");
+        var b = Game("b");
+        a.Platform = b.Platform = "Custom";
+        a.SourceScope = @"C:\A";
+        b.SourceScope = @"C:\B";
+        repo.Upsert(a);
+        repo.Reconcile([b], [b.SourceScope], [a.SourceScope]);
+        Assert.True(b.IsSelected);
+        Assert.False(b.NeedsMatchReview);
+        Assert.True(repo.GetById(a.Id)!.IsInstalled);
+    }
+
+    [Fact]
     public void EditionCorrectionSurvivesRestartRescanAndInstall()
     {
         var a = Game("2005", false);
@@ -86,6 +173,29 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task BriefWriterContentionAllowsQueuedPreferenceWrite()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var game = Game("1");
+        new GameRepository(db).Upsert(game);
+        using var second = new SteamSyncDbContext(Database);
+        using var transaction = db.Connection.BeginTransaction();
+        var starting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = Task.Run(() =>
+        {
+            starting.SetResult();
+            new GameRepository(second).SavePreferences([(game.Id, false, true)]);
+        });
+        await starting.Task;
+        await Task.Delay(150);
+        var queued = !writer.IsCompleted;
+        transaction.Commit();
+        await writer;
+        Assert.True(queued);
+        Assert.False(new GameRepository(db).GetById(game.Id)!.IsSelected);
+    }
+
+    [Fact]
     public void LegacyWithoutVrColumnsMigratesOnceAndKeepsShortcutIdentity()
     {
         using (var old = new SqliteConnection($"Data Source={Database};Pooling=False"))
@@ -99,13 +209,20 @@ public sealed class LibraryTests : IDisposable
                     CreatedAt TEXT, UpdatedAt TEXT);
                 INSERT INTO Games VALUES(21,'Custom name','GOG',1,1,'C:\Games\1\game.exe',null,'',
                     3250000000,73,0,null,null,null,null);
+                INSERT INTO Games (Id,LastSynced) VALUES(22,'invalid');
                 """;
             create.ExecuteNonQuery();
         }
         using (var db = new SteamSyncDbContext(Database))
             new GameRepository(db).Reconcile([Game("1")], ["GOG"]);
         using var reopened = new SteamSyncDbContext(Database);
-        var game = Assert.Single(new GameRepository(reopened).GetAll());
+        var rows = new GameRepository(reopened).GetAll();
+        Assert.Equal(2, rows.Count);
+        var incomplete = rows.Single(g => g.Id == 22);
+        Assert.False(incomplete.ManualTitle);
+        Assert.Empty(incomplete.SourcePlatform);
+        Assert.Null(incomplete.LastSynced);
+        var game = rows.Single(g => g.Id == 21);
         Assert.Equal(21, game.Id);
         Assert.Equal("Custom name", game.Title);
         Assert.Equal(3250000000u, game.SteamAppId);
@@ -193,7 +310,9 @@ public sealed class LibraryTests : IDisposable
             Assert.Equal(42, repo.GetById(manual.Id)!.ManualMatchId);
             Assert.True(repo.GetById(matched.Id)!.MatchChecked);
             Assert.Equal(73, repo.GetById(matched.Id)!.SteamGridDbId);
-            repo.Update(unmatched);
+            var retried = repo.GetById(unmatched.Id)!;
+            retried.MatchChecked = true;
+            repo.Update(retried);
         }
         using var reopened = new SteamSyncDbContext(Database);
         Assert.True(new GameRepository(reopened).GetById(unmatched.Id)!.MatchChecked);

@@ -45,6 +45,10 @@ public class SteamSyncDbContext : IDisposable
 
         using var migration = _connection.BeginTransaction();
         cmd.Transaction = migration;
+        // Another opener may have completed the migration while we waited for the writer.
+        version = Convert.ToInt32(cmd.ExecuteScalar());
+        if (version > 2) throw new InvalidDataException($"Unsupported SteamSync database version {version}.");
+        if (version == 2) return;
         if (version == 0) CreateOrUpgradeLegacy(cmd);
         // Retry prior unresolved matches once with the improved matcher. No user mapping is reset.
         cmd.CommandText = """
@@ -117,9 +121,13 @@ public class SteamSyncDbContext : IDisposable
             cmd.ExecuteNonQuery();
         }
 
-        // Old rows have no reliable source ID. Adopt only unambiguous records on the next scan.
+        // Keep possible user titles. First adoption preserves any Steam-side rename.
         cmd.CommandText = """
-            UPDATE Games SET SourcePlatform=Platform, SourceTitle=Title, ManualTitle=1,
+            UPDATE Games SET Title=coalesce(Title,''), Platform=coalesce(Platform,''),
+                IsOwned=coalesce(IsOwned,0), IsInstalled=coalesce(IsInstalled,0),
+                SteamAppId=coalesce(SteamAppId,0), ArtworkCached=coalesce(ArtworkCached,0), IsVR=coalesce(IsVR,0),
+                SourcePlatform=coalesce(Platform,''), SourceTitle=coalesce(Title,''),
+                ManualTitle=CASE WHEN trim(coalesce(Title,'')) <> '' THEN 1 ELSE 0 END,
                 ManualVR=CASE WHEN IsVR=1 THEN 1 END WHERE SourceId='';
             CREATE UNIQUE INDEX IX_Games_Product ON Games(SourcePlatform COLLATE NOCASE,
                 SourceId COLLATE NOCASE) WHERE SourceId <> '';

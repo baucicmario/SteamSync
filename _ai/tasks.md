@@ -5,20 +5,21 @@
 
 **Contract for Stages 1–5:** [workflows/bug-fix.md](workflows/bug-fix.md). Do not start any stage without explicit owner approval.
 
-## Stage 1 — Data Integrity & Ownership (`AWAITING_APPROVAL` | High)
-- **Scope:** `src/SteamSync.Core/Steam/`, `src/SteamSync.Core/Data/`, `tests/SteamSync.Core.Tests/`
-- **Gate:** Isolated xUnit regression tests + Release build/test pass.
-| ID | Summary |
+## Stage 1 — Data Integrity & Ownership (`COMPLETE` | High)
+- **Scope:** Approved 1A/1B, Core Steam, Data, `LibraryWorkflow.cs`, isolated tests and ICM.
+- **Gate:** Release build and isolated suite passed. See [status](status.md) for limitations.
+
+| ID | Outcome |
 |---|---|
-| `V2-DATA-001` | `ShortcutsVdfWriter.Replace` TOCTOU handle race (`FileShare.Delete`) overwrites concurrent VDF edits |
-| `V2-DATA-002` | Unjournaled exact-AppID shortcut bypasses legacy target check; orphan sweep hides unrelated entries |
-| `V2-DATA-003` | Failed `ShortcutsVdfWriter.Replace` leaves `.steamsync.pending`, blocking future syncs |
-| `V2-DATA-004` | Stale full-row `WriteBatch` overwrites newer match, VR, and enrichment fields |
-| `V2-DATA-005` | `FindLegacy` blank-argument same-title branch merges distinct uninstalled products |
-| `V2-DATA-006` | `missingCustomTitles` flags unscanned roots; `Reconcile` lacks duplicate-key/non-zero `SteamAppId` guards |
-| `V2-DATA-007` | Legacy v0→v1 forces `ManualTitle=1`; `ReadGames` lacks null/date guards & `busy_timeout` |
-| `V2-DATA-008` | `ShortcutProfile` edge cases: deleted ID reuse, blank-`ExePath` unhide, stale `"VR"` tag, partial `LastSynced` |
-| `V2-DATA-009` | Unconditional `File.Delete(temp)` in `finally`; `SettingsStore` validation/concurrency gaps |
+| `V2-DATA-001` | Recheck path, verify displaced bytes before backup rotation and retain conflicts for review. |
+| `V2-DATA-002` | Require legacy target evidence even on exact IDs and unique journal ownership for orphan hides. |
+| `V2-DATA-003` | Clear known pre-commit failures only. Recover interrupted backup rotation and journal promotion. |
+| `V2-DATA-004` | Restrict media writes to owned fields. Reject stale detached edits and media batches. Reload before retry. |
+| `V2-DATA-005` | Require product evidence for uninstalled legacy matches. |
+| `V2-DATA-006` | Check completed custom roots, deduplicate product observations and reject shortcut ID collisions. |
+| `V2-DATA-007` | Preserve nonblank legacy titles and first Steam rename. Tolerate missing values and malformed dates. Brief contention passed with existing provider defaults. |
+| `V2-DATA-008` | Reserve deleted IDs, require valid actions before unhiding, track generated VR tags and advance LastSynced only for changed shortcuts synced to all selected profiles. |
+| `V2-DATA-009` | Guard Steam/settings cleanup, validate roots and reject stale settings revisions. Artwork cleanup stays with Stage 3. |
 
 ## Stage 2 — Security, Runtime & Logger (`AWAITING_APPROVAL` | High)
 - **Deps:** `OQ-002` (`.NET 10 LTS`), `OQ-003` (`DataGrid`), `OQ-007` (build-target/pin rationale)

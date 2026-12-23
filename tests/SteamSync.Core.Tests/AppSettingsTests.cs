@@ -42,6 +42,31 @@ public class AppSettingsTests
     }
 
     [Fact]
+    public void StaleSessionAndInvalidFoldersCannotReplaceSettings()
+    {
+        var root = Directory.CreateTempSubdirectory("SteamSync-settings-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "settings.json");
+            var first = new SettingsStore(path);
+            first.Save(s => s.SelectedProfiles = ["123"]);
+            var stale = new SettingsStore(path);
+            first.Save(s => s.SelectedProfiles = ["456"]);
+            Assert.Throws<IOException>(() => stale.Save(s => s.IncludeUninstalledGames = true));
+            Assert.Throws<JsonException>(() => first.Save(s => s.CustomScanDirectories = ["relative"]));
+            Assert.Throws<JsonException>(() => first.Save(s => s.CustomScanDirectories = [root.FullName + "\0"]));
+            Assert.Equal("456", Assert.Single(new SettingsStore(path).Current.SelectedProfiles!));
+            Assert.Empty(first.Current.CustomScanDirectories);
+            File.WriteAllText(path, """{"CustomScanDirectories":["relative"]}""");
+            var corrupt = new SettingsStore(path);
+            Assert.NotNull(corrupt.LoadError);
+            Assert.Throws<InvalidOperationException>(() => corrupt.Save(s => s.IncludeUninstalledGames = true));
+            Assert.NotNull(new SettingsStore(path).LoadError);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void InvalidSettingsCannotSelectProfilesOrOverwriteTheBackup()
     {
         var root = Directory.CreateTempSubdirectory("SteamSync-settings-");

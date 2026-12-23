@@ -45,6 +45,65 @@ public sealed class SteamProfileTests : IDisposable
     }
 
     [Fact]
+    public async Task UnverifiedExactIdAndOrphanCannotBeAdoptedOrHidden()
+    {
+        var game = Game();
+        game.ManualTitle = game.ManualLaunch = true;
+        var initial = ShortcutsVdfWriter.Serialize([new SteamShortcut
+        {
+            AppId = 100, AppName = "Other", Exe = "other.exe", Tags = ["SteamSync", "Uninstalled"]
+        }, new SteamShortcut { AppId = 200, AppName = "Drive", Tags = ["SteamSync", "Installing"] }]);
+        File.WriteAllBytes(Vdf(), initial);
+        var result = await _injector.SyncAsync([game], ["1"], false);
+        Assert.Empty(result.ProfileAppIds["1"]);
+        Assert.NotEmpty(result.Messages.Concat(result.Errors));
+        Assert.Equal(initial, File.ReadAllBytes(Vdf()));
+        Assert.False(File.Exists(Vdf() + ".steamsync.json"));
+    }
+
+    [Fact]
+    public async Task HiddenShortcutNeedsValidActionAndDeletedIdStaysReserved()
+    {
+        var game = Game();
+        game.IsInstalled = false;
+        await _injector.SyncAsync([game], ["1"], true);
+        await _injector.SyncAsync([game], ["1"], false);
+        game.ExePath = "";
+        var skipped = await _injector.SyncAsync([game], ["1"], true);
+        Assert.Equal(0, skipped.FilesWritten);
+        Assert.True(Assert.Single(ShortcutsVdfParser.Parse(Vdf())).IsHidden);
+        ShortcutsVdfWriter.Write(Vdf(), []);
+        var other = Game();
+        other.SourceId = "other";
+        Assert.Single((await _injector.SyncAsync([other], ["1"], true)).Errors);
+        Assert.Empty(ShortcutsVdfParser.Parse(Vdf()));
+    }
+
+    [Fact]
+    public async Task OnlyGeneratedVrTagsAreRemovedAndFirstAdoptionPreservesSteamTitle()
+    {
+        var first = Game();
+        var second = Game(101);
+        second.ExePath = @"C:\Games\other.exe";
+        second.ManualTitle = true;
+        ShortcutsVdfWriter.Write(Vdf(), [new SteamShortcut
+        {
+            AppId = 101, AppName = "Steam title", Exe = second.ExePath, OpenVr = 1,
+            Tags = ["SteamSync", "Installed", "VR"]
+        }]);
+        first.StartDir = "";
+        first.IsVR = second.IsVR = true;
+        Assert.Empty((await _injector.SyncAsync([first, second], ["1"], true)).Errors);
+        first.IsVR = second.IsVR = false;
+        Assert.Empty((await _injector.SyncAsync([first, second], ["1"], true)).Errors);
+        var entries = ShortcutsVdfParser.Parse(Vdf()).ToDictionary(s => s.AppId);
+        Assert.DoesNotContain("VR", entries[100].Tags);
+        Assert.Equal(@"C:\Games", entries[100].StartDir.Trim('"'));
+        Assert.Contains("VR", entries[101].Tags);
+        Assert.Equal("Steam title", entries[101].AppName);
+    }
+
+    [Fact]
     public async Task IncrementalMerge_PreservesMetadataAndSkipsUnchangedProfile()
     {
         var game = Game();
@@ -252,6 +311,73 @@ public sealed class SteamProfileTests : IDisposable
     }
 
     [Fact]
+    public async Task EditBeforeCommitLeavesNewFileAndAllowsRetry()
+    {
+        var game = Game();
+        await _injector.SyncAsync([game], ["1"], true);
+        var external = ShortcutsVdfParser.Parse(Vdf());
+        external[0].AppName = "Steam edit";
+        var bytes = ShortcutsVdfWriter.Serialize(external);
+        game.IsVR = true;
+        _client.OnCheck = () => File.WriteAllBytes(Vdf(), bytes);
+        Assert.Throws<ShortcutsVdfWriter.BeforeCommitException>(() =>
+            new ShortcutProfile(Vdf()).Sync([game], true, _client, default));
+        Assert.Equal(bytes, File.ReadAllBytes(Vdf()));
+        Assert.False(File.Exists(Vdf() + ".steamsync.pending"));
+        _client.OnCheck = null;
+        Assert.Empty((await _injector.SyncAsync([game], ["1"], true)).Errors);
+        Assert.Equal("Steam edit", Assert.Single(ShortcutsVdfParser.Parse(Vdf())).AppName);
+    }
+
+    [Fact]
+    public async Task InterruptedBackupRotationRecoversWithoutRewritingCommittedFile()
+    {
+        var game = Game();
+        await _injector.SyncAsync([game], ["1"], true);
+        var original = File.ReadAllBytes(Vdf());
+        var profile = new ShortcutProfile(Vdf(), (temp, path, backup) =>
+        {
+            File.Replace(temp, path, backup);
+            throw new IOException("Simulated interruption after replacement");
+        });
+        game.IsVR = true;
+        Assert.Throws<IOException>(() => profile.Sync([game], true, _client, default));
+        Assert.True(File.Exists(Vdf() + ".steamsync.pending"));
+        Assert.True(File.Exists(Vdf() + ".steamsync.displaced"));
+        var retry = await _injector.SyncAsync([game], ["1"], true);
+        Assert.Empty(retry.Errors);
+        Assert.Equal(0, retry.FilesWritten);
+        Assert.False(File.Exists(Vdf() + ".steamsync.pending"));
+        Assert.False(File.Exists(Vdf() + ".steamsync.displaced"));
+        Assert.Equal(original, File.ReadAllBytes(Vdf() + ".bak"));
+        Assert.Contains("VR", Assert.Single(ShortcutsVdfParser.Parse(Vdf())).Tags);
+    }
+
+    [Fact]
+    public async Task RaceAtReplacePreservesActualDisplacedFileAcrossRecovery()
+    {
+        var game = Game();
+        await _injector.SyncAsync([game], ["1"], true);
+        var external = ShortcutsVdfParser.Parse(Vdf());
+        external[0].AppName = "Racing edit";
+        var bytes = ShortcutsVdfWriter.Serialize(external);
+        var profile = new ShortcutProfile(Vdf(), (temp, path, backup) =>
+        {
+            File.WriteAllBytes(path + ".other", bytes);
+            File.Replace(path + ".other", path, null);
+            File.Replace(temp, path, backup);
+        });
+        game.IsVR = true;
+        Assert.Throws<IOException>(() => profile.Sync([game], true, _client, default));
+        Assert.True(File.Exists(Vdf() + ".steamsync.pending"));
+        var retry = await _injector.SyncAsync([game], ["1"], true);
+        Assert.Single(retry.Errors);
+        Assert.Empty(retry.ProfileAppIds);
+        Assert.Equal(bytes, File.ReadAllBytes(Vdf() + ".steamsync.displaced"));
+        Assert.True(File.Exists(Vdf() + ".steamsync.pending"));
+    }
+
+    [Fact]
     public async Task PendingJournalRecoversCommittedBytesAndRejectsAnUnrelatedEdit()
     {
         await _injector.SyncAsync([Game()], ["1"], true);
@@ -350,7 +476,8 @@ public sealed class SteamProfileTests : IDisposable
         public int Launches;
         public bool Running;
         public Action? AfterStop;
-        public bool IsRunning() => Running;
+        public Action? OnCheck;
+        public bool IsRunning() { OnCheck?.Invoke(); return Running; }
         public Task<bool> StopAsync(SyncLogger logger)
         {
             Running = false;

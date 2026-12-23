@@ -78,6 +78,26 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task PartialProfileFailureDoesNotAdvanceLastSynced()
+    {
+        var settings = Settings(2);
+        File.WriteAllBytes(SteamPathResolver.GetShortcutsVdfPath("2", Root)!, [1, 2]);
+        using var provider = new BenchmarkFixture(1);
+        var workflow = new LibraryWorkflow(Root, _log, provider, new ClosedSteam());
+        using (var db = workflow.OpenDatabase())
+            new GameRepository(db).UpsertMany(await provider.DetectGamesAsync());
+        var result = await workflow.SyncAsync(settings, false, default);
+        Assert.Equal(1, result.FilesWritten);
+        Assert.NotEmpty(result.Errors);
+        var row = Assert.Single(workflow.Load());
+        Assert.Null(row.LastSynced);
+        Assert.False(row.ArtworkCached);
+        File.WriteAllBytes(SteamPathResolver.GetShortcutsVdfPath("2", Root)!, ShortcutsVdfWriter.Serialize([]));
+        Assert.Empty((await workflow.SyncAsync(settings, false, default)).Errors);
+        Assert.NotNull(Assert.Single(workflow.Load()).LastSynced);
+    }
+
+    [Fact]
     public async Task ToggleSaveRestartInstallAndRepairOnlySelectedProfiles()
     {
         var settings = Settings(2);

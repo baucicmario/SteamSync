@@ -91,8 +91,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         var changed = games.Where((game, i) => MediaState.From(game) != before[i]).ToList();
         if (changed.Count == 0) return;
         using var db = OpenDatabase();
-        new GameRepository(db).SaveMany(changed);
-        MediaRowsSaved += changed.Count;
+        MediaRowsSaved += new GameRepository(db).SaveMediaResults(changed);
     }
 
     private async Task EnrichAndSaveAsync(MediaService media, List<DetectedGame> games, CancellationToken ct)
@@ -163,9 +162,9 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             VariantsGenerated = media.VariantsGenerated;
             foreach (var game in selected)
             {
-                game.ArtworkCached = complete[game.Id] &&
-                    profiles.All(p => result.SyncedAppIds.TryGetValue(p, out var ids) && ids.Contains(game.SteamAppId));
-                if (result.ChangedAppIds.Contains(game.SteamAppId)) game.LastSynced = DateTime.UtcNow;
+                bool synced = profiles.All(p => result.SyncedAppIds.TryGetValue(p, out var ids) && ids.Contains(game.SteamAppId));
+                game.ArtworkCached = complete[game.Id] && synced;
+                if (synced && result.ChangedAppIds.Contains(game.SteamAppId)) game.LastSynced = DateTime.UtcNow;
             }
             SaveChanges(selected, before);
         }

@@ -7,7 +7,7 @@ using static SteamSync.Core.Steam.SteamInjectorService;
 namespace SteamSync.Core.Steam;
 
 /// <summary>One read/merge/write transaction for a single Steam profile.</summary>
-internal sealed class ShortcutProfile(string path)
+internal sealed class ShortcutProfile(string path, Action<string, string, string>? replace = null)
 {
     internal sealed class Changes
     {
@@ -22,7 +22,8 @@ internal sealed class ShortcutProfile(string path)
     // Remember the values supplied by SteamSync, so external edits win on the next scan.
     private sealed record PlayCommand(string Exe, string StartDir, string Arguments);
     private sealed record Entry(string? Source = null, bool HiddenByUs = false, string? Title = null,
-        string? Exe = null, string? StartDir = null, string? Arguments = null, uint? Vr = null, PlayCommand? CustomPlay = null);
+        string? Exe = null, string? StartDir = null, string? Arguments = null, uint? Vr = null,
+        PlayCommand? CustomPlay = null, bool AddedVrTag = false);
 
     private sealed record Journal(string Before, string After, Dictionary<uint, Entry> Entries);
     private readonly string _state = path + ".steamsync.json";
@@ -67,10 +68,25 @@ internal sealed class ShortcutProfile(string path)
                 ShortcutsVdfWriter.WriteDurable(temp, JsonSerializer.SerializeToUtf8Bytes(journal));
                 File.Move(temp, _pending);
             }
-            finally { File.Delete(temp); }
+            finally { ShortcutsVdfWriter.TryDelete(temp); }
 
             // Do not observe cancellation between preparing the journal and committing both files.
-            if (changed) ShortcutsVdfWriter.Replace(path, before, after!);
+            try
+            {
+                if (changed)
+                {
+                    ShortcutsVdfWriter.Replace(path, before, after!, replace);
+                    if (Fingerprint(ShortcutsVdfWriter.ReadExisting(path)) != journal.After)
+                        throw new IOException("Steam changed shortcuts.vdf during commit. Review the pending journal.");
+                }
+                else if (Fingerprint(ShortcutsVdfWriter.ReadExisting(path)) != journal.Before)
+                    throw new ShortcutsVdfWriter.BeforeCommitException(new IOException("Steam changed shortcuts.vdf."));
+            }
+            catch (ShortcutsVdfWriter.BeforeCommitException)
+            {
+                ShortcutsVdfWriter.TryDelete(_pending);
+                throw;
+            }
             File.Move(_pending, _state, overwrite: true);
             _changes.Written = changed;
             return _changes;
@@ -93,7 +109,9 @@ internal sealed class ShortcutProfile(string path)
 
     private Dictionary<uint, Entry> Recover(byte[]? current)
     {
-        if (ReadJournal(_pending) is { } pending)
+        var pending = ReadJournal(_pending);
+        ShortcutsVdfWriter.FinishBackup(path, pending?.Before);
+        if (pending != null)
         {
             var fingerprint = Fingerprint(current);
             if (fingerprint == pending.After) File.Move(_pending, _state, overwrite: true);
@@ -170,28 +188,30 @@ internal sealed class ShortcutProfile(string path)
             var existing = matches.FirstOrDefault();
             var previous = _entries.GetValueOrDefault(id);
 
+            // A deleted shortcut still reserves its ID for the recorded source.
             if (!accountedFor.Add(id) || group.Count() > 1 || matches.Count() > 1 || existing is { IsManagedBySteamSync: false } ||
-                (previous?.Source != null && source != null && !string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase)))
+                (previous?.Source != null && !string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase)))
             {
                 if (group.Any(g => g.IsSelected) || existing?.IsManagedBySteamSync == true)
                     _changes.Errors.Add($"Shortcut ID {id} is ambiguous or already in use. Left unchanged.");
                 continue;
             }
 
+            if (existing != null && string.IsNullOrWhiteSpace(previous?.Source) && !MatchesLegacyTarget(existing, game, platform))
+            {
+                _changes.Warnings.Add($"Cannot verify the target of shortcut {id} for {game.Title}. Left unchanged.");
+                continue;
+            }
+
             if (existing != null && !includeUninstalled && !game.IsInstalled)
             {
-                Hide(existing, previous ?? new Entry(source));
+                Hide(existing, (previous ?? new Entry()) with { Source = source });
                 continue;
             }
             if (!eligible) continue;
 
             if (string.IsNullOrWhiteSpace(game.ExePath))
             {
-                if (existing != null && previous?.HiddenByUs == true)
-                {
-                    if (existing.IsHidden) { existing.IsHidden = false; _changes.Updated++; }
-                    Save(id, previous with { HiddenByUs = false });
-                }
                 _changes.Warnings.Add($"No launch action for {game.Title}.");
                 continue;
             }
@@ -204,15 +224,16 @@ internal sealed class ShortcutProfile(string path)
             _changes.Ids.Add(requested, id);
         }
 
-        // Legacy uninstalled entries can outlive a disabled source or a library database reset.
+        // Only a unique recorded source can justify hiding an omitted product.
         if (!includeUninstalled)
         {
             foreach (var sc in shortcuts)
             {
                 if (sc.AppId != 0 && !accountedFor.Contains(sc.AppId) && byId[sc.AppId].Count() == 1 &&
+                    _entries.TryGetValue(sc.AppId, out var owner) && !string.IsNullOrWhiteSpace(owner.Source) && known[owner.Source].Count() == 1 &&
                     sc.IsManagedBySteamSync && (sc.Tags.Contains(UninstalledTag) || sc.Tags.Contains("Installing")) &&
                     !sc.Tags.Contains(InstalledTag))
-                    Hide(sc, _entries.GetValueOrDefault(sc.AppId));
+                    Hide(sc, owner);
             }
         }
     }
@@ -228,7 +249,8 @@ internal sealed class ShortcutProfile(string path)
     {
         static bool Same(string? left, string? right) => !string.IsNullOrWhiteSpace(left) &&
             string.Equals(left.Trim('"'), right?.Trim('"'), StringComparison.OrdinalIgnoreCase);
-        if (Same(sc.Exe, game.ExePath) && string.Equals(sc.LaunchOptions, game.LaunchArguments ?? "", StringComparison.Ordinal))
+        if ((game.IsInstalled || !string.IsNullOrWhiteSpace(sc.LaunchOptions)) &&
+            Same(sc.Exe, game.ExePath) && string.Equals(sc.LaunchOptions, game.LaunchArguments ?? "", StringComparison.Ordinal))
             return true;
         if (Same(sc.Exe, game.InstallExe) && Same(sc.LaunchOptions, game.InstallArguments)) return true;
         string id = game.SourceId;
@@ -240,7 +262,7 @@ internal sealed class ShortcutProfile(string path)
             if (platform == "GOG" && Same(sc.Exe, game.ExePath) && Same(sc.LaunchOptions, id))
                 return true;
         }
-        if (!sc.Tags.Contains(UninstalledTag)) return false;
+        if (string.IsNullOrWhiteSpace(id) || !sc.Tags.Contains(UninstalledTag)) return false;
         return platform switch
         {
             "BattleNet" => Same(sc.LaunchOptions, $"--game={id}"),
@@ -253,11 +275,11 @@ internal sealed class ShortcutProfile(string path)
         };
     }
 
-    private void Hide(SteamShortcut shortcut, Entry? state)
+    private void Hide(SteamShortcut shortcut, Entry state)
     {
         if (shortcut.IsHidden) return; // No ownership claim on a pre-existing manual hide.
         shortcut.IsHidden = true;
-        Save(shortcut.AppId, (state ?? new Entry()) with { HiddenByUs = true });
+        Save(shortcut.AppId, state with { HiddenByUs = true });
         _changes.Updated++;
     }
 
@@ -265,8 +287,9 @@ internal sealed class ShortcutProfile(string path)
     {
         bool changed = false;
         string exe = game.ExePath!.Trim('"');
+        var directory = string.IsNullOrWhiteSpace(game.StartDir) ? Path.GetDirectoryName(exe) : game.StartDir;
         var desired = new Entry(source ?? old?.Source, false, game.Title, $"\"{exe}\"",
-            $"\"{(game.StartDir ?? Path.GetDirectoryName(exe) ?? "").Trim('"')}\"",
+            $"\"{directory?.Trim('"')}\"",
             game.LaunchArguments ?? "", (game.ManualVR ?? game.IsVR) ? 1u : 0u);
         var status = game.IsInstalled ? InstalledTag : game.IsInstalling ? "Installing" : UninstalledTag;
         bool transition = sc.Tags.Any(t => t is InstalledTag or UninstalledTag or "Installing" && t != status);
@@ -281,7 +304,7 @@ internal sealed class ShortcutProfile(string path)
         if (!game.IsInstalled) supplied = supplied with { CustomPlay = customPlay };
 
         if (sc.IsHidden && old?.HiddenByUs == true) { sc.IsHidden = false; changed = true; }
-        if (sc.AppName != desired.Title && (added || game.ManualTitle && desired.Title != old?.Title || sc.AppName == old?.Title))
+        if (sc.AppName != desired.Title && (added || game.ManualTitle && old?.Title != null && desired.Title != old.Title || sc.AppName == old?.Title))
         {
             sc.AppName = desired.Title!;
             changed = true;
@@ -317,14 +340,21 @@ internal sealed class ShortcutProfile(string path)
             sc.Tags.Add(status);
             changed = true;
         }
+        var ownsVrTag = old?.AddedVrTag == true && sc.Tags.Contains("VR");
         if ((added || vrOverrideChanged || old?.Vr != null && old.Vr != desired.Vr) && sc.OpenVr == 1 && !sc.Tags.Contains("VR"))
         {
             sc.Tags.Add("VR");
+            ownsVrTag = true;
             changed = true;
         }
-        if (vrOverrideChanged && game.ManualVR == false && sc.Tags.Remove("VR")) changed = true;
+        if (ownsVrTag && sc.OpenVr == 0 && desired.Vr == 0)
+        {
+            sc.Tags.Remove("VR");
+            ownsVrTag = false;
+            changed = true;
+        }
         // Save our default separately from any command restored from Steam.
-        Save(sc.AppId, supplied);
+        Save(sc.AppId, supplied with { AddedVrTag = ownsVrTag });
         return changed;
     }
 }

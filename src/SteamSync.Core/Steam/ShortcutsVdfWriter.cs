@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using SteamSync.Core.Models;
 
 namespace SteamSync.Core.Steam;
@@ -22,37 +23,64 @@ public static class ShortcutsVdfWriter
         catch (DirectoryNotFoundException) { return null; }
     }
 
-    internal static void Replace(string path, byte[]? before, byte[] after)
+    internal sealed class BeforeCommitException(Exception cause)
+        : IOException($"Shortcut commit did not start. {cause.Message}", cause);
+
+    internal static void TryDelete(string temporary)
+    {
+        try { File.Delete(temporary); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    // Replacement is atomic but not conditional. Verify the file actually displaced,
+    // including after a crash, before rotating it into the ordinary backup slot.
+    internal static void FinishBackup(string path, string? expectedHash, bool required = false)
+    {
+        var displaced = path + ".steamsync.displaced";
+        var bytes = required ? File.ReadAllBytes(displaced) : ReadExisting(displaced);
+        if (bytes == null) return;
+        if (expectedHash != Convert.ToHexString(SHA256.HashData(bytes)))
+            throw new IOException("Concurrent shortcut edit preserved in shortcuts.vdf.steamsync.displaced. Review both files before syncing.");
+        File.Move(displaced, path + ".bak", overwrite: true);
+    }
+
+    internal static void Replace(string path, byte[]? before, byte[] after,
+        Action<string, string, string>? replace = null)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        bool committing = false;
         try
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             WriteDurable(temp, after);
             var staged = File.ReadAllBytes(temp);
             if (!staged.AsSpan().SequenceEqual(after))
                 throw new IOException("Staged shortcuts.vdf differs from the intended output.");
             ShortcutsVdfParser.Parse(staged);
+            FinishBackup(path, null); // Never overwrite an unresolved conflict.
             if (before == null)
             {
+                if (File.Exists(path)) throw new IOException("Steam created shortcuts.vdf during sync.");
+                committing = true;
                 File.Move(temp, path); // Never overwrite a file created since the read.
                 return;
             }
 
-            // Keep other writers out between checking the original and the atomic replacement.
-            using var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (original.Length != before.Length)
-                throw new IOException("shortcuts.vdf changed during sync. Retry after Steam exits.");
-            var current = new byte[before.Length];
-            original.ReadExactly(current);
-            if (!current.AsSpan().SequenceEqual(before))
+            // ReadAllBytes denies write and delete sharing on Windows until the read finishes.
+            if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(before))
                 throw new IOException("shortcuts.vdf changed during sync. Retry after Steam exits.");
 
-            File.Replace(temp, path, path + ".bak");
+            committing = true;
+            (replace ?? File.Replace)(temp, path, path + ".steamsync.displaced");
+            FinishBackup(path, Convert.ToHexString(SHA256.HashData(before)), required: true);
+        }
+        catch (Exception ex) when (!committing && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new BeforeCommitException(ex);
         }
         finally
         {
-            File.Delete(temp);
+            TryDelete(temp);
         }
     }
 
