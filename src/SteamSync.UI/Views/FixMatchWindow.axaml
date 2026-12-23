@@ -1,0 +1,516 @@
+<Window xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:Class="SteamSync.UI.Views.FixMatchWindow"
+    xmlns:vm="using:SteamSync.UI.ViewModels"
+    xmlns:media="using:SteamSync.Core.Artwork"
+    x:DataType="vm:FixMatchViewModel"
+    x:CompileBindings="True"
+    Title="Fix Match"
+    Width="850"
+    Height="650"
+    MinWidth="690"
+    MinHeight="590"
+    WindowStartupLocation="CenterOwner"
+    CanResize="True"
+    Background="#18181e"
+    Foreground="#f4f4f6"
+    AutomationProperties.Name="Fix Match">
+
+  <Window.Styles>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="#22222a" />
+      <Setter Property="BorderBrush" Value="#30303c" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+
+    <Style Selector="TextBlock.kicker">
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Foreground" Value="#9d9dac" />
+      <Setter Property="LetterSpacing" Value="1" />
+    </Style>
+
+    <Style Selector="TextBlock.metaLabel">
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="#8f8fa0" />
+      <Setter Property="LetterSpacing" Value="0.5" />
+    </Style>
+
+    <Style Selector="TextBlock.metaValue">
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+    <Style Selector="TextBox.search">
+      <Setter Property="Background" Value="#14141a" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+      <Setter Property="BorderBrush" Value="#383846" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="CaretBrush" Value="#f4f4f6" />
+      <Setter Property="SelectionBrush" Value="#0284c7" />
+      <Setter Property="SelectionForegroundBrush" Value="#f4f4f6" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBox.search:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="#16161d" />
+      <Setter Property="BorderBrush" Value="#505064" />
+    </Style>
+    <Style Selector="TextBox.search:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="#14141a" />
+      <Setter Property="BorderBrush" Value="#0284c7" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+    <Style Selector="TextBox.search:disabled /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="#1b1b22" />
+      <Setter Property="BorderBrush" Value="#2a2a35" />
+    </Style>
+
+    <Style Selector="Button.accent">
+      <Setter Property="Background" Value="#0284c7" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#0ea5e9" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+    </Style>
+    <Style Selector="Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#0369a1" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+    </Style>
+    <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#293842" />
+      <Setter Property="Foreground" Value="#82929e" />
+    </Style>
+
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="#2b2b36" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+      <Setter Property="BorderBrush" Value="#3f3f4f" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#363644" />
+      <Setter Property="BorderBrush" Value="#545469" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+    </Style>
+    <Style Selector="Button.secondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#24242d" />
+      <Setter Property="BorderBrush" Value="#0284c7" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+    </Style>
+    <Style Selector="Button.secondary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1f1f26" />
+      <Setter Property="BorderBrush" Value="#2d2d37" />
+      <Setter Property="Foreground" Value="#6e6e7d" />
+    </Style>
+
+    <Style Selector="ListBox.candidates">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.candidates ListBoxItem">
+      <Setter Property="Padding" Value="12,10" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="#1c1c24" />
+      <Setter Property="BorderBrush" Value="#2d2d38" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="ListBox.candidates ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1c1c24" />
+      <Setter Property="BorderBrush" Value="#2d2d38" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="ListBox.candidates ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#282834" />
+      <Setter Property="BorderBrush" Value="#434357" />
+    </Style>
+    <Style Selector="ListBox.candidates ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#182b3a" />
+      <Setter Property="BorderBrush" Value="#0284c7" />
+      <Setter Property="BorderThickness" Value="1.5" />
+    </Style>
+
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="#2c2c38" />
+      <Setter Property="Foreground" Value="#f4f4f6" />
+      <Setter Property="BorderBrush" Value="#464659" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="MaxWidth" Value="420" />
+    </Style>
+  </Window.Styles>
+
+  <Grid Margin="14" RowDefinitions="Auto,Auto,*,Auto">
+    <Border Grid.Row="0"
+        Classes="card"
+        Padding="14,11"
+        Margin="0,0,0,10">
+      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto">
+        <Border Grid.RowSpan="2"
+            Grid.Column="0"
+            Width="3"
+            CornerRadius="2"
+            Background="#0284c7"
+            Margin="0,2,12,2" />
+        <Grid Grid.Row="0"
+           Grid.Column="1"
+           ColumnDefinitions="*,Auto"
+           Margin="0,0,0,8">
+          <StackPanel Grid.Column="0" Margin="0,0,12,0">
+            <TextBlock Text="FIX MATCH  /  STEAMGRIDDB"
+                 FontSize="10"
+                 FontWeight="Bold"
+                 Foreground="#38bdf8"
+                 LetterSpacing="1.2"
+                 Margin="0,0,0,2" />
+            <TextBlock Text="{Binding Title}"
+                 FontSize="19"
+                 FontWeight="SemiBold"
+                 Foreground="#f4f4f6"
+                 TextTrimming="CharacterEllipsis"
+                 ToolTip.Tip="{Binding Title}"
+                 AutomationProperties.Name="Game title" />
+          </StackPanel>
+
+          <Border Grid.Column="1"
+              VerticalAlignment="Center"
+              Background="#182b3a"
+              BorderBrush="#0284c7"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="10,4"
+              MaxWidth="180">
+            <TextBlock Text="{Binding Platform}"
+                 FontSize="11.5"
+                 FontWeight="SemiBold"
+                 Foreground="#f4f4f6"
+                 TextTrimming="CharacterEllipsis"
+                 ToolTip.Tip="{Binding Platform}"
+                 AutomationProperties.Name="Platform" />
+          </Border>
+        </Grid>
+        <Grid Grid.Row="1"
+           Grid.Column="1"
+           ColumnDefinitions="*,*"
+           RowDefinitions="Auto,Auto">
+          <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,12,5">
+            <TextBlock Classes="metaLabel" Text="SOURCE ID" />
+            <TextBlock Classes="metaValue"
+                 Text="{Binding SourceId}"
+                 ToolTip.Tip="{Binding SourceId}"
+                 AutomationProperties.Name="Source ID" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,5">
+            <TextBlock Classes="metaLabel" Text="SOURCE TITLE" />
+            <TextBlock Classes="metaValue"
+                 Text="{Binding SourceTitle}"
+                 ToolTip.Tip="{Binding SourceTitle}"
+                 AutomationProperties.Name="Source title" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,12,0">
+            <TextBlock Classes="metaLabel" Text="CURRENT MATCH" />
+            <TextBlock Classes="metaValue"
+                 Text="{Binding CurrentMatch}"
+                 ToolTip.Tip="{Binding CurrentMatch}"
+                 AutomationProperties.Name="Current match" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Grid.Column="1">
+            <TextBlock Classes="metaLabel" Text="LOCAL EVIDENCE" />
+            <TextBlock Classes="metaValue"
+                 Text="{Binding Evidence}"
+                 ToolTip.Tip="{Binding Evidence}"
+                 AutomationProperties.Name="Evidence" />
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="1"
+       ColumnDefinitions="*,Auto,Auto"
+       Margin="0,0,0,10">
+      <TextBox Grid.Column="0"
+          Classes="search"
+          Text="{Binding Query, Mode=TwoWay}"
+          PlaceholderText="Search SteamGridDB by title or #ID"
+          IsEnabled="{Binding !IsBusy}"
+          Margin="0,0,8,0"
+          ToolTip.Tip="Enter a search query and press Enter or click Search"
+          AutomationProperties.Name="Search query">
+        <TextBox.KeyBindings>
+          <KeyBinding Gesture="Enter" Command="{Binding SearchCommand}" />
+        </TextBox.KeyBindings>
+      </TextBox>
+
+      <Button Grid.Column="1"
+          Classes="accent"
+          Content="Search"
+          Command="{Binding SearchCommand}"
+          IsEnabled="{Binding !IsBusy}"
+          MinWidth="86"
+          Margin="0,0,8,0"
+          ToolTip.Tip="Search for matching entries"
+          AutomationProperties.Name="Search" />
+
+      <Button Grid.Column="2"
+          Classes="secondary"
+          Content="Reset to automatic"
+          Command="{Binding ResetCommand}"
+          IsEnabled="{Binding !IsBusy}"
+          ToolTip.Tip="Clear manual match override and revert to automatic matching"
+          AutomationProperties.Name="Reset to automatic" />
+    </Grid>
+    <Grid Grid.Row="2"
+       ColumnDefinitions="*,12,268"
+       Margin="0,0,0,10">
+      <Border Grid.Column="0"
+          Classes="card"
+          Padding="10">
+        <Grid RowDefinitions="Auto,*">
+          <TextBlock Grid.Row="0"
+               Classes="kicker"
+               Text="CANDIDATES"
+               Margin="4,0,4,8" />
+
+          <ListBox Grid.Row="1"
+              Classes="candidates"
+              ItemsSource="{Binding Candidates}"
+              SelectedItem="{Binding Selected, Mode=TwoWay}"
+              IsEnabled="{Binding !IsBusy}"
+              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+              AutomationProperties.Name="Match candidates">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="media:MatchCandidate">
+                <Grid RowDefinitions="Auto,Auto,Auto">
+                  <Grid Grid.Row="0"
+                     ColumnDefinitions="*,Auto"
+                     Margin="0,0,0,4">
+                    <TextBlock Grid.Column="0"
+                         Text="{Binding Name}"
+                         FontSize="13.5"
+                         FontWeight="SemiBold"
+                         Foreground="#f4f4f6"
+                         TextTrimming="CharacterEllipsis"
+                         Margin="0,0,8,0"
+                         ToolTip.Tip="{Binding Name}" />
+
+                    <Border Grid.Column="1"
+                        Background="#2a2a36"
+                        CornerRadius="4"
+                        Padding="6,2"
+                        VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Year"
+                             FontSize="10.5"
+                             Foreground="#9a9aaa"
+                             Margin="0,0,4,0" />
+                        <TextBlock Text="{Binding Year, TargetNullValue=—, FallbackValue=—}"
+                             FontSize="11"
+                             FontWeight="SemiBold"
+                             Foreground="#e4e4ec"
+                             TextTrimming="CharacterEllipsis"
+                             ToolTip.Tip="{Binding Year}" />
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                  <Grid Grid.Row="1"
+                     ColumnDefinitions="Auto,*"
+                     Margin="0,0,0,2">
+                    <TextBlock Grid.Column="0"
+                         Text="ID"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         Foreground="#8f8fa0"
+                         Margin="0,0,5,0" />
+                    <TextBlock Grid.Column="1"
+                         Text="{Binding Id, TargetNullValue=—, FallbackValue=—}"
+                         FontSize="11.5"
+                         Foreground="#c0c0ce"
+                         TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding Id}" />
+                  </Grid>
+                  <Grid Grid.Row="2"
+                     ColumnDefinitions="Auto,*">
+                    <TextBlock Grid.Column="0"
+                         Text="Evidence"
+                         FontSize="11"
+                         FontWeight="SemiBold"
+                         Foreground="#8f8fa0"
+                         Margin="0,0,5,0" />
+                    <TextBlock Grid.Column="1"
+                         Text="{Binding Evidence, TargetNullValue=—, FallbackValue=—}"
+                         FontSize="11.5"
+                         Foreground="#b4b4c4"
+                         TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding Evidence}" />
+                  </Grid>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Border>
+      <Border Grid.Column="2"
+          Classes="card"
+          Padding="12">
+        <Grid RowDefinitions="Auto,*,Auto,Auto">
+          <TextBlock Grid.Row="0"
+               Classes="kicker"
+               Text="SELECTED PREVIEW"
+               Margin="0,0,0,8" />
+          <Border Grid.Row="1"
+              Background="#14141a"
+              BorderBrush="#2f2f3b"
+              BorderThickness="1"
+              CornerRadius="8"
+              ClipToBounds="True"
+              MinHeight="76"
+              Margin="0,0,0,10">
+            <Image Source="{Binding Cover}"
+               Stretch="Uniform"
+               HorizontalAlignment="Center"
+               VerticalAlignment="Center"
+               AutomationProperties.Name="Selected match cover preview" />
+          </Border>
+          <StackPanel Grid.Row="2" Margin="0,0,0,8">
+            <TextBlock Text="{Binding Selected.Name, TargetNullValue='No match selected', FallbackValue='No match selected'}"
+                 FontSize="14.5"
+                 FontWeight="SemiBold"
+                 Foreground="#f4f4f6"
+                 TextTrimming="CharacterEllipsis"
+                 Margin="0,0,0,3"
+                 ToolTip.Tip="{Binding Selected.Name}"
+                 AutomationProperties.Name="Selected match name" />
+
+            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*">
+              <TextBlock Grid.Column="0"
+                   Text="Year"
+                   FontSize="11.5"
+                   FontWeight="SemiBold"
+                   Foreground="#8f8fa0"
+                   Margin="0,0,4,0" />
+              <TextBlock Grid.Column="1"
+                   Text="{Binding Selected.Year, TargetNullValue=—, FallbackValue=—}"
+                   FontSize="12"
+                   Foreground="#c8c8d4"
+                   TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding Selected.Year}"
+                   AutomationProperties.Name="Selected match year" />
+              <TextBlock Grid.Column="2"
+                   Text="·"
+                   FontSize="12"
+                   Foreground="#666675"
+                   Margin="7,0,7,0" />
+              <TextBlock Grid.Column="3"
+                   Text="ID"
+                   FontSize="11.5"
+                   FontWeight="SemiBold"
+                   Foreground="#8f8fa0"
+                   Margin="0,0,4,0" />
+              <TextBlock Grid.Column="4"
+                   Text="{Binding Selected.Id, TargetNullValue=—, FallbackValue=—}"
+                   FontSize="12"
+                   Foreground="#c8c8d4"
+                   TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding Selected.Id}"
+                   AutomationProperties.Name="Selected match ID" />
+            </Grid>
+          </StackPanel>
+          <Border Grid.Row="3"
+              Background="#1a1a22"
+              BorderBrush="#2d2d38"
+              BorderThickness="1"
+              CornerRadius="6"
+              Padding="8,5">
+            <TextBlock Text="{Binding CoverStatus}"
+                 FontSize="11.5"
+                 Foreground="#a4a4b4"
+                 TextTrimming="CharacterEllipsis"
+                 ToolTip.Tip="{Binding CoverStatus}"
+                 AutomationProperties.Name="Cover preview status" />
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+    <Border Grid.Row="3"
+        Classes="card"
+        Padding="12,9">
+      <Grid RowDefinitions="Auto,Auto">
+        <Border Grid.Row="0"
+            Height="3"
+            Margin="0,0,0,7">
+          <ProgressBar IsIndeterminate="True"
+                IsVisible="{Binding IsBusy}"
+                Height="3"
+                MinHeight="3"
+                Foreground="#0284c7"
+                Background="#2a2a36"
+                CornerRadius="2"
+                AutomationProperties.Name="Working" />
+        </Border>
+
+        <Grid Grid.Row="1"
+           ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0"
+               Text="{Binding Status}"
+               FontSize="12"
+               Foreground="#c8c8d4"
+               VerticalAlignment="Center"
+               TextTrimming="CharacterEllipsis"
+               Margin="0,0,14,0"
+               ToolTip.Tip="{Binding Status}"
+               AutomationProperties.Name="Status"
+               TextWrapping="Wrap" />
+
+          <StackPanel Grid.Column="1"
+                Orientation="Horizontal">
+            <Button Classes="secondary"
+                Content="Cancel"
+                Command="{Binding CancelCommand}"
+                IsCancel="True"
+                MinWidth="84"
+                Margin="0,0,8,0"
+                AutomationProperties.Name="Cancel" />
+
+            <Panel IsEnabled="{Binding !IsBusy}">
+              <Button Classes="accent"
+                  Content="Use selected match"
+                  Command="{Binding ApplyCommand}"
+                  IsEnabled="{Binding CanApply}"
+                  MinWidth="148"
+                  ToolTip.Tip="Apply the selected match to this game"
+                  AutomationProperties.Name="Use selected match" />
+            </Panel>
+          </StackPanel>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
