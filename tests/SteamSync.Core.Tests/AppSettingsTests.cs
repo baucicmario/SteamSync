@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SteamSync.Core.Models;
+using SteamSync.Core.Data;
 using Xunit;
 
 namespace SteamSync.Core.Tests;
@@ -7,10 +8,10 @@ namespace SteamSync.Core.Tests;
 public class AppSettingsTests
 {
     [Fact]
-    public void AppSettings_DefaultValues_IncludeUninstalledGamesIsTrue()
+    public void AppSettings_DefaultValues_IncludeUninstalledGamesIsFalse()
     {
         var settings = new AppSettings();
-        Assert.True(settings.IncludeUninstalledGames);
+        Assert.False(settings.IncludeUninstalledGames);
     }
 
     [Fact]
@@ -31,12 +32,35 @@ public class AppSettingsTests
     }
 
     [Fact]
-    public void AppSettings_Deserialization_DefaultsToTrueIfMissing()
+    public void AppSettings_Deserialization_DefaultsToFalseIfMissing()
     {
         var json = "{\"SteamGridDbApiKey\": \"key123\"}";
         var deserialized = JsonSerializer.Deserialize<AppSettings>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
 
         Assert.NotNull(deserialized);
-        Assert.True(deserialized.IncludeUninstalledGames);
+        Assert.False(deserialized.IncludeUninstalledGames);
+    }
+
+    [Fact]
+    public void InvalidSettingsCannotSelectProfilesOrOverwriteTheBackup()
+    {
+        var root = Directory.CreateTempSubdirectory("SteamSync-settings-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "settings.json");
+            var store = new SettingsStore(file);
+            store.Save(s => s.SelectedProfiles = ["123"]);
+            store.Save(s => s.IncludeUninstalledGames = true);
+            var backup = File.ReadAllBytes(file + ".bak");
+            File.WriteAllText(file, """{"SelectedProfiles":["../123"]}""");
+            var recovered = new SettingsStore(file);
+            Assert.NotNull(recovered.LoadError);
+            Assert.Null(recovered.Current.SelectedProfiles);
+            recovered.Save(s => s.DetectEpic = false);
+            Assert.Equal(backup, File.ReadAllBytes(file + ".bak"));
+            Assert.Single(root.GetFiles("*.invalid"));
+            Assert.False(new SettingsStore(file).Current.DetectEpic);
+        }
+        finally { root.Delete(true); }
     }
 }

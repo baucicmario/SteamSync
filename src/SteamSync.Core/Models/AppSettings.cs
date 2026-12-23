@@ -9,7 +9,10 @@ public class AppSettings
     public string SteamGridDbApiKey { get; set; } = string.Empty;
 
     /// <summary>Whether to include uninstalled games with black and white artwork.</summary>
-    public bool IncludeUninstalledGames { get; set; } = true;
+    public bool IncludeUninstalledGames { get; set; }
+
+    /// <summary>Null is an unconfigured profile selection. An empty list means no targets.</summary>
+    public List<string>? SelectedProfiles { get; set; }
 
     /// <summary>Custom directories to scan for standalone/DRM-free games.</summary>
     public List<string> CustomScanDirectories { get; set; } = new();
