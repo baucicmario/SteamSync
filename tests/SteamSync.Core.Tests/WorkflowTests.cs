@@ -78,6 +78,24 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
+    public async Task BusyArtworkCacheClearsPersistedSuccessAcrossProfiles()
+    {
+        var settings = Settings(2);
+        using var provider = new BenchmarkFixture(1);
+        var workflow = new LibraryWorkflow(Root, _log, provider, new ClosedSteam());
+        using (var db = workflow.OpenDatabase())
+            new GameRepository(db).UpsertMany(await provider.DetectGamesAsync());
+        Assert.Empty((await workflow.SyncAsync(settings, false, default)).Errors);
+        Assert.True(Assert.Single(workflow.Load()).ArtworkCached);
+        using (File.Open(Path.Combine(Root, "Cache", "Media", "media.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.NotEmpty((await workflow.SyncAsync(settings, false, default)).Errors);
+        Assert.False(Assert.Single(workflow.Load()).ArtworkCached);
+        Assert.Empty((await workflow.SyncAsync(settings, false, default)).Errors);
+        Assert.True(Assert.Single(workflow.Load()).ArtworkCached);
+        Assert.Equal(0, workflow.GridWrites);
+    }
+
+    [Fact]
     public async Task PartialProfileFailureDoesNotAdvanceLastSynced()
     {
         var settings = Settings(2);

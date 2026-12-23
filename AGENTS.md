@@ -6,6 +6,7 @@
 
 - **Read this file, then check `_ai/checkpoint.md` immediately.** On “continue” or handoff, match task and actual authorization, verify partial changes against the workspace and resume the last confirmed state. Preserve unrelated work and unfinished checkpoints.
 - **Primary only:** For non-trivial tasks follow [session workflow](_ai/workflows/session.md#recovery). Create or refresh the local snapshot once scope is clear, at meaningful milestones and before interruptions. This administrative exception applies even to reviews unless all writes are forbidden. Secondary workers stay within assignment, never update checkpoints or delegate.
+- **Use [Antigravity](_ai/workflows/session.md#antigravity) selectively.** Look early for independent work that saves primary context after briefing and verification, or materially improves review quality. Work in parallel and verify returns. No delegation quota or routine skip reports.
 - **Execute authorized work through verification and completion.** Never stop at a plan or ask twice. Keep reviews read-only. Ask only the minimum needed for unresolved consequential choices, ambiguity, missing authority, destructive actions or genuine blockers. Continue independent work. All approval gates still apply.
 - **Default limits:** Simple answers 1–3 sentences. Implementation completion ≤100 words, technical replies ≤150, reviews/investigations ≤200. Progress only when useful, one short sentence. Exceed only on request, for inherently longer deliverables or essential correctness, safety or material decisions. Never reduce investigation or verification to fit.
 - Assume project familiarity. Report changes, exceptions, decisions and relevant checks. No request/history recaps, architecture summaries, repeated findings, step narration, tutorials, introductions, repeated sections, file inventories, large snippets, raw logs, agent dumps, internal reasoning or unsolicited follow-ups. Write requested substantial documentation directly to authorized files.
@@ -29,7 +30,7 @@ Solution: `SteamSync.sln` → `src/SteamSync.Core` (engine), `src/SteamSync.UI` 
 
 | Need | Read |
 |---|---|
-| Recovery, response formats, optional Antigravity | [Session workflow](_ai/workflows/session.md) (relevant section only) |
+| Recovery, response formats, Antigravity | [Session workflow](_ai/workflows/session.md) (relevant section only) |
 | Current state, baseline, next action | `_ai/status.md` |
 | Active Stage 1–6 tasks & `V2-*` IDs | `_ai/tasks.md` |
 | Pending owner decisions | `_ai/open-questions.md` |

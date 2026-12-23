@@ -24,6 +24,13 @@ public sealed partial class MediaService
         if (query.Length == 0) return [];
         if (!_http.CanSearch) throw new InvalidOperationException("Add a SteamGridDB API key in Settings to search.");
         List<SteamGridDbGame> results;
+        if (query.StartsWith("steamgriddb.com/game/", StringComparison.OrdinalIgnoreCase) ||
+            query.StartsWith("www.steamgriddb.com/game/", StringComparison.OrdinalIgnoreCase))
+            query = "https://" + query;
+        if (Uri.TryCreate(query, UriKind.Absolute, out var link) && link.Scheme == "https" &&
+            link.Host is "steamgriddb.com" or "www.steamgriddb.com" &&
+            link.AbsolutePath.Trim('/').Split('/') is ["game", var gameId])
+            query = "#" + gameId;
         if (query.StartsWith('#'))
         {
             if (!int.TryParse(query.AsSpan(1), out var id) || id <= 0)
@@ -37,13 +44,13 @@ public sealed partial class MediaService
         }
         else results = await SearchGridAsync(query, ct);
 
-        var source = RomanParts(Normalize(sourceTitle));
-        var year = TrailingYear().Match(source);
+        var source = Normalize(sourceTitle);
+        var year = ReleaseYear(source);
         return results.Where(g => g is { Id: > 0, Name.Length: > 0 }).DistinctBy(g => g.Id).Select(g =>
         {
             int? released = g.ReleaseDate is >= -62135596800 and <= 253402300799
                 ? DateTimeOffset.FromUnixTimeSeconds(g.ReleaseDate.Value).Year : null;
-            var name = RomanParts(Normalize(g.Name));
+            var name = Normalize(g.Name);
             var evidence = name == source ? "Same title" :
                 year.Success && name == source[..year.Index] ? "Same base title" : "Different title";
             if (year.Success && released.HasValue)
@@ -58,14 +65,23 @@ public sealed partial class MediaService
     {
         ct.ThrowIfCancellationRequested();
         if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
-        string path = Path.Combine(_cacheRoot, $"sgdb-{id}p.png");
+        var portrait = Assets.Single(a => a.Suffix == "p");
+        string path = CachePath(GridKey(id, portrait));
         if (File.Exists(path))
         {
-            var index = ArtworkIndex.Load(Path.Combine(_cacheRoot, "media-index.json"));
-            if (ReadCached(path, index) is { } cached) return Preview(cached);
+            try
+            {
+                using var lease = File.Open(Path.Combine(_cacheRoot, "media.lock"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                var index = ArtworkIndex.Load(Path.Combine(_cacheRoot, "media-index.json"));
+                if (ReadCached(path, index) is { } cached) return Preview(cached);
+            }
+            catch (IOException) { return null; } // A writer may be replacing the image and manifest.
+            catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or ImageFormatException)
+            {
+                // Only sync can quarantine a damaged index. A preview may still use the provider.
+            }
         }
         if (!_http.CanSearch) return null;
-        var portrait = Assets.Single(a => a.Suffix == "p");
         foreach (var candidate in await ImageCandidatesAsync(portrait, id, ct))
         {
             var url = string.IsNullOrWhiteSpace(candidate.Thumb) ? candidate.Url : candidate.Thumb;

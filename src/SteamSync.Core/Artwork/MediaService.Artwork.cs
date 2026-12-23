@@ -26,7 +26,7 @@ public sealed partial class MediaService
     {
         GridInventory[] grids;
         try { grids = gridDirectories.Distinct(StringComparer.OrdinalIgnoreCase).Select(path => new GridInventory(path)).ToArray(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             // Inaccessible profiles cannot be counted as complete. Sync reports the failing path.
             grids = [];
@@ -40,13 +40,21 @@ public sealed partial class MediaService
         CancellationToken ct = default, IReadOnlyDictionary<uint, uint>? profileIds = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (gridDirectories.Count == 0 || games.Count == 0) return;
+        if (games.Count == 0) return;
+        foreach (var game in games) game.ArtworkCached = false;
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var grids = new List<GridInventory>();
-        foreach (var path in gridDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
+        bool accessible = true;
+        foreach (var path in gridDirectories)
         {
-            try { grids.Add(new GridInventory(path)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            try
             {
+                var canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                if (directories.Add(canonical)) grids.Add(new GridInventory(canonical));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                accessible = false;
                 RecordFailure("Grid", path, ex);
             }
         }
@@ -69,7 +77,7 @@ public sealed partial class MediaService
         int oldWrites = CacheWrites;
         try
         {
-            await Parallel.ForEachAsync(games.GroupBy(game => profileIds?[game.SteamAppId] ?? game.SteamAppId), Batch(ct), async (group, token) =>
+            await Parallel.ForEachAsync(games.GroupBy(game => profileIds?.GetValueOrDefault(game.SteamAppId) ?? game.SteamAppId), Batch(ct), async (group, token) =>
             {
                 if (group.Key == 0 || group.Count() > 1)
                 {
@@ -79,7 +87,7 @@ public sealed partial class MediaService
 
                 var game = group.First();
                 var id = game.ManualMatchId ?? game.SteamGridDbId;
-                bool complete = grids.Count == gridDirectories.Count;
+                bool complete = accessible;
                 foreach (var asset in Assets)
                 {
                     token.ThrowIfCancellationRequested();
@@ -90,14 +98,18 @@ public sealed partial class MediaService
                         continue;
                     }
 
-                    string key = $"sgdb-{id}{asset.Suffix}";
-                    string variant = VariantKey(key, game, asset);
+                    string key = GridKey(id.Value, asset);
+                    string preferred = PreferredKey(game, asset, key, index);
+                    string variant = VariantKey(preferred, game, asset);
+                    // Legacy cache bytes have no provenance. Keep existing automatic output
+                    // in place, but never trust those bytes for manual matches or previews.
+                    string? legacy = game.ManualMatchId == null ? VariantKey($"sgdb-{id}{asset.Suffix}", game, asset) : null;
                     var targets = new List<(string Path, string? Hash)>();
                     foreach (var grid in grids)
                     {
                         try
                         {
-                            var path = grid.GetTarget(stem, variant, index);
+                            var path = grid.GetTarget(stem, variant, index, legacy);
                             if (path == null) continue;
                             targets.Add((path, grid.Contains(stem) ? index.Written[path].Hash : null));
                         }
@@ -114,12 +126,13 @@ public sealed partial class MediaService
                     byte[]? rendered;
                     try
                     {
-                        rendered = await GetVariantAsync(game, asset, id.Value, key, variant, index, token);
+                        (rendered, variant) = await GetVariantAsync(game, asset, id.Value, key, index, token);
                     }
                     catch (Exception ex) when (IsProviderFailure(ex, token) ||
                         ex is UnauthorizedAccessException or ImageFormatException or NotSupportedException)
                     {
-                        index.Defer(key, DateTime.UtcNow.AddMinutes(5));
+                        if (!IsAuthenticationFailure(ex) && ex is not JsonException)
+                            index.Defer(MissKey(game, key), DateTime.UtcNow.AddMinutes(5));
                         RecordFailure("Artwork", $"{game.Title} ({stem})", ex);
                         complete = false;
                         continue;
@@ -174,26 +187,56 @@ public sealed partial class MediaService
         return key + (game.IsInstalling ? "-installing" : "-uninstalled") + badge;
     }
 
-    private async Task<byte[]?> GetVariantAsync(DetectedGame game, Asset asset, int id, string key, string variant,
+    internal static void RetryManualArtwork(string cacheRoot, int id)
+    {
+        string manifest = Path.Combine(cacheRoot, "media-index.json");
+        if (!File.Exists(manifest)) return;
+        using var lease = File.Open(Path.Combine(cacheRoot, "media.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var index = ArtworkIndex.Load(manifest);
+        foreach (var asset in Assets) index.ClearMissing("manual-" + GridKey(id, asset));
+        if (index.Changed) ArtworkIndex.Write(manifest, JsonSerializer.SerializeToUtf8Bytes(index), cache: true);
+    }
+
+    private static string GridKey(int id, Asset asset) => $"sgdb-v2-{id}{asset.Suffix}";
+    private static string MissKey(DetectedGame game, string key) => game.ManualMatchId != null ? "manual-" + key :
+        game.OfficialSteamAppId is > 0 ? $"auto-{game.OfficialSteamAppId}-{key}" : key;
+    private static string? SteamKey(DetectedGame game, Asset asset, string key) =>
+        game.ManualMatchId == null && asset.SteamFallback != null && game.OfficialSteamAppId is > 0
+            ? $"steam-{game.OfficialSteamAppId}-{key}" : null;
+    private string CachePath(string key) => Path.Combine(_cacheRoot, key + ".png");
+
+    private string PreferredKey(DetectedGame game, Asset asset, string key, ArtworkIndex index)
+    {
+        var fallback = SteamKey(game, asset, key);
+        return fallback != null && !index.Originals.ContainsKey(CachePath(key)) && index.Originals.ContainsKey(CachePath(fallback))
+            ? fallback : key;
+    }
+
+    private async Task<(byte[]? Bytes, string Variant)> GetVariantAsync(DetectedGame game, Asset asset, int id, string gridKey,
         ArtworkIndex index, CancellationToken ct)
     {
-        // Cache keys contain only numeric provider IDs, fixed asset names and known platform names.
-        string source = Path.Combine(_cacheRoot, key + ".png");
-        string output = Path.Combine(_cacheRoot, variant + ".png");
-        if (ReadCached(output, index) is { } ready) return ready;
-        var original = source == output ? null : ReadCached(source, index);
+        string key = PreferredKey(game, asset, gridKey, index);
+        string miss = MissKey(game, gridKey);
+        string variant = VariantKey(key, game, asset);
+        if (ReadCached(CachePath(variant), index) is { } ready) return (ready, variant);
+        var original = key == variant ? null : ReadCached(CachePath(key), index);
+        bool downloaded = original == null;
         if (original == null)
         {
-            if (!_http.CanSearch || index.MissingUntil.GetValueOrDefault(key) > DateTime.UtcNow) return null;
-            original = await GetOriginalAsync(game, asset, id, ct);
+            if (!_http.CanSearch || index.MissingUntil.GetValueOrDefault(miss) > DateTime.UtcNow) return (null, variant);
+            (original, key) = await GetOriginalAsync(game, asset, id, gridKey, ct);
+            miss = MissKey(game, gridKey); // Lazy Store resolution can change the fallback identity.
             if (original == null)
             {
-                index.Defer(key, asset.SteamFallback != null && !game.StoreChecked && game.RetryAfterUtc > DateTime.UtcNow
+                index.Defer(miss, asset.SteamFallback != null && !game.StoreChecked && game.RetryAfterUtc > DateTime.UtcNow
                     ? game.RetryAfterUtc.Value : DateTime.UtcNow.AddDays(1));
-                return null;
+                return (null, variant);
             }
+            variant = VariantKey(key, game, asset);
         }
 
+        string source = CachePath(key);
+        string output = CachePath(variant);
         await _imageSlots.WaitAsync(ct);
         try
         {
@@ -201,15 +244,14 @@ public sealed partial class MediaService
             if ((long)info.Width * info.Height > MaxPixels)
                 throw new InvalidDataException("Artwork exceeds the supported pixel limit.");
             using var image = Image.Load<Rgba32>(new SixLabors.ImageSharp.Formats.DecoderOptions { MaxFrames = 1 }, original);
-            if (!index.Originals.ContainsKey(source))
+            if (downloaded)
             {
                 var png = info.Metadata.DecodedImageFormat?.Name == "PNG" && info.FrameMetadataCollection.Count == 1
                     ? original : Encode(image);
                 SaveCache(source, png, index);
-                index.MissingUntil.TryRemove(key, out _);
-                if (source == output) return png;
+                index.ClearMissing(miss);
+                if (source == output) return (png, variant);
             }
-            if (output == source) return original;
 
             image.Mutate(x => x.Grayscale());
             if (asset.Suffix == "p" && variant.EndsWith("-" + game.Platform, StringComparison.Ordinal))
@@ -219,7 +261,7 @@ public sealed partial class MediaService
             var bytes = Encode(image);
             SaveCache(output, bytes, index);
             Interlocked.Increment(ref _variantsGenerated);
-            return bytes;
+            return (bytes, variant);
         }
         finally { _imageSlots.Release(); }
     }
@@ -232,7 +274,7 @@ public sealed partial class MediaService
             byte[] data = File.ReadAllBytes(path);
             if (Convert.ToHexString(SHA256.HashData(data)) == hash) return data;
         }
-        index.Originals.TryRemove(path, out _);
+        index.ForgetOriginal(path);
         return null;
     }
 
@@ -289,7 +331,8 @@ public sealed partial class MediaService
             .ToList();
     }
 
-    private async Task<byte[]?> GetOriginalAsync(DetectedGame game, Asset asset, int id, CancellationToken ct)
+    private async Task<(byte[]? Bytes, string Key)> GetOriginalAsync(DetectedGame game, Asset asset, int id,
+        string gridKey, CancellationToken ct)
     {
         var candidates = await ImageCandidatesAsync(asset, id, ct);
         foreach (var candidate in candidates)
@@ -297,9 +340,8 @@ public sealed partial class MediaService
             try
             {
                 var bytes = await _http.DownloadAsync(candidate.Url, ct);
-                if (candidates.Count == 1) return bytes;
                 var info = Image.Identify(bytes);
-                if ((long)info.Width * info.Height <= MaxPixels) return bytes;
+                if ((long)info.Width * info.Height <= MaxPixels) return (bytes, gridKey);
             }
             catch (Exception ex) when (ex is ImageFormatException or NotSupportedException or InvalidDataException
                 or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
@@ -309,23 +351,24 @@ public sealed partial class MediaService
         }
 
         // A manual correction invalidates any automatic cross-provider fallback for this asset.
-        if (asset.SteamFallback == null || game.ManualMatchId != null) return null;
-        if (!game.StoreChecked && game.OfficialSteamAppId == null)
+        if (asset.SteamFallback != null && game.ManualMatchId == null && !game.StoreChecked && game.OfficialSteamAppId is null or 0)
         {
-            if (game.RetryAfterUtc > DateTime.UtcNow) return null;
+            if (game.RetryAfterUtc > DateTime.UtcNow) return (null, gridKey);
             try { await ResolveStoreAsync(game, ct); }
             catch (Exception ex) when (IsProviderFailure(ex, ct))
             {
-                game.RetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
+                DeferStore(game, ex);
                 throw;
             }
         }
-        if (game.OfficialSteamAppId is not > 0) return null;
+        var steamKey = SteamKey(game, asset, gridKey);
+        if (steamKey == null && candidates.Count != 0) throw new InvalidDataException("No usable artwork candidate.");
+        if (steamKey == null) return (null, gridKey);
         try
         {
-            return await _http.DownloadAsync(
-                $"https://cdn.akamai.steamstatic.com/steam/apps/{game.OfficialSteamAppId}/{asset.SteamFallback}", ct);
+            return (await _http.DownloadAsync(
+                $"https://cdn.akamai.steamstatic.com/steam/apps/{game.OfficialSteamAppId}/{asset.SteamFallback}", ct), steamKey);
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return null; }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return (null, gridKey); }
     }
 }

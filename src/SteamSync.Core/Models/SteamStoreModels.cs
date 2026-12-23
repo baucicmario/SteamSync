@@ -23,7 +23,7 @@ public class SteamStoreSearchItem
 public class SteamStoreAppDetailsResponse
 {
     [JsonPropertyName("success")]
-    public bool Success { get; set; }
+    public required bool Success { get; set; }
 
     [JsonPropertyName("data")]
     public SteamStoreAppDetailsData? Data { get; set; }

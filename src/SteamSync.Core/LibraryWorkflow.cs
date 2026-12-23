@@ -71,6 +71,17 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             throw new InvalidOperationException("This library entry changed. Reload it before correcting the match.");
         game.SetGridMatch(match);
         repository.Update(game);
+        RetryManualArtwork(match);
+    }
+
+    public void RetryManualArtwork(int? match)
+    {
+        if (match is not > 0) return;
+        try { MediaService.RetryManualArtwork(Path.Combine(Cache, "Media"), match.Value); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            logger.LogError("Artwork", "Match saved, but the cached retry delay could not be cleared.", ex);
+        }
     }
 
     private static bool Eligible(DetectedGame g, AppSettings settings) =>
@@ -136,11 +147,13 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             progress?.Report("Checking artwork in synchronized profiles…");
             // A legacy shortcut can have a different ID in each profile. Combine common mappings.
             var batches = new List<(Dictionary<uint, uint> Map, List<string> Grids)>();
+            var available = new HashSet<string>();
             foreach (var (profile, map) in result.ProfileAppIds)
             {
                 if (map.Count == 0) continue;
                 var grid = SteamPathResolver.GetGridPath(profile, root);
                 if (grid == null) { result.Errors.Add($"Profile {profile} became unavailable."); continue; }
+                available.Add(profile);
                 var existing = batches.FindIndex(b => b.Map.Count == map.Count &&
                     map.All(pair => b.Map.TryGetValue(pair.Key, out var actual) && actual == pair.Value));
                 if (existing < 0) batches.Add((map, [grid]));
@@ -154,7 +167,12 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             foreach (var (map, grids) in batches)
             {
                 var games = selected.Where(g => map.ContainsKey(g.SteamAppId)).ToList();
-                await media.SyncArtworkAsync(games, grids, token, map);
+                try { await media.SyncArtworkAsync(games, grids, token, map); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    result.Errors.Add($"Artwork cache unavailable: {ex.Message}");
+                    foreach (var game in games) game.ArtworkCached = false;
+                }
                 foreach (var game in games) complete[game.Id] &= game.ArtworkCached;
             }
             CacheWrites = media.CacheWrites;
@@ -163,7 +181,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             foreach (var game in selected)
             {
                 bool synced = profiles.All(p => result.SyncedAppIds.TryGetValue(p, out var ids) && ids.Contains(game.SteamAppId));
-                game.ArtworkCached = complete[game.Id] && synced;
+                game.ArtworkCached = complete[game.Id] && synced && profiles.All(available.Contains);
                 if (synced && result.ChangedAppIds.Contains(game.SteamAppId)) game.LastSynced = DateTime.UtcNow;
             }
             SaveChanges(selected, before);

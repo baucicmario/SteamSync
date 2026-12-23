@@ -99,11 +99,10 @@ public partial class DetectedGame : ObservableObject
     public void SetGridMatch(int? id)
     {
         if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id));
-        if (id != (ManualMatchId ?? SteamGridDbId)) ArtworkCached = false;
+        if (id != ManualMatchId || id != SteamGridDbId) ArtworkCached = false;
         ManualMatchId = SteamGridDbId = id;
         MatchChecked = id.HasValue;
         NeedsMatchReview = false;
-        RetryAfterUtc = null;
     }
 
     public override string ToString() => $"[{Platform}] {Title} (Installed={IsInstalled})";

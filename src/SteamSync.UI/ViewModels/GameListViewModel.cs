@@ -423,7 +423,7 @@ public partial class GameListViewModel : ViewModelBase
 
             if (saved)
             {
-                await SaveEditAsync(game);
+                await SaveEditAsync(game, retryArtwork: true);
                 _logger.Log("UI", $"Saved edits for '{game.Title}' (AppID: {game.SteamAppId}, Exe: {game.ExePath})");
                 StatusMessage = $"Updated '{game.Title}' successfully.";
                 ApplySort();
@@ -564,7 +564,7 @@ public partial class GameListViewModel : ViewModelBase
         }
     }
 
-    private async Task SaveEditAsync(DetectedGame game)
+    private async Task SaveEditAsync(DetectedGame game, bool retryArtwork = false)
     {
         _finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         IsBusy = true;
@@ -575,6 +575,7 @@ public partial class GameListViewModel : ViewModelBase
             {
                 using var db = _workflow.OpenDatabase();
                 new GameRepository(db).Update(game);
+                if (retryArtwork) _workflow.RetryManualArtwork(game.ManualMatchId);
             });
             Filter();
         }

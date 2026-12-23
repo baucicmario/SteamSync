@@ -20,6 +20,32 @@ public sealed class LibraryTests : IDisposable
     };
 
     [Fact]
+    public void RescanDropsStaleVrAndSelectionKeepsLocalEvidenceSeparateFromStore()
+    {
+        using var db = new SteamSyncDbContext(Database);
+        var repo = new GameRepository(db);
+        var game = Game("1");
+        game.IsVR = true;
+        game.AutoVR = true;
+        repo.Upsert(game);
+        repo.Reconcile([Game("1")], ["GOG"]);
+        var current = Assert.Single(repo.GetAll());
+        Assert.False(current.IsVR);
+        Assert.Null(current.AutoVR);
+        current.StoreChecked = true;
+        current.OfficialSteamAppId = 12;
+        current.AutoVR = false;
+        repo.Update(current);
+        var local = Game("1");
+        local.LaunchArguments = "-openxr";
+        repo.Reconcile([local], ["GOG"]);
+        repo.SavePreferences([(current.Id, false, null)]);
+        Assert.True(Assert.Single(repo.GetAll()).IsVR);
+        repo.Reconcile([Game("1")], ["GOG"]);
+        Assert.False(Assert.Single(repo.GetAll()).IsVR);
+    }
+
+    [Fact]
     public void StaleMediaAndEditorCannotUndoMoreRecentChanges()
     {
         using var db = new SteamSyncDbContext(Database);

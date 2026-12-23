@@ -1,12 +1,13 @@
 # Project Status
 
-- **Updated:** 2026-12-23 | **Product work:** Stages 1 and 2 implemented. Stages 3–6 require approval.
+- **Updated:** 2026-12-23 | **Product work:** Stages 1–3 implemented. Stages 4–6 require approval.
 - **Session continuity:** [Recovery and handoff](workflows/session.md#recovery) uses a local checkpoint. [Root defaults](../AGENTS.md) govern concise replies and execution.
 
 ## Verified State
 
 - **ICM overlay:** `AGENTS.md` + 5 thin agent pointers + `_ai/` (state, tasks, decisions, open questions, rules, 3 lean L2 contracts, `verify-context.ps1`) + 3 component `CONTEXT.md` guides + rewritten `README.md` / subdirectory READMEs / `docs/INDEX.md`.
-- **Stage 2 verification:** .NET 10 Release build **PASS**, 163 isolated tests **PASS** including Avalonia initialization without desktop lifetime. Interactive launch and live Steam checks on this build **NOT_VERIFIED**. Direct and transitive NuGet audit **PASS** across all projects (12 prior advisories).
+- **Stage 3 verification:** .NET 10 Release build **PASS**, 179 isolated tests **PASS**. Interactive launch, live providers and Steam checks **NOT_VERIFIED**. Stage 2 direct and transitive NuGet audit **PASS** across all projects (12 prior advisories).
+- **Artwork:** Old automatic grids stay in place. Repair or manual correction may download a fresh original because legacy cache entries lack provider identity. A concurrent edit detected after replacement remains in a sibling `.displaced` file for manual review. Unrecorded outputs are protected as user-owned.
 - **Runtime:** Microsoft .NET 10.0.16 x64 installed and detected. Installer returned 3010 (restart requested). Both application and test runtime configurations require 10.0.16.
 - **Warm synthetic workflow:** 100 and 1,000 games × one and two profiles **PASS**. Zero network calls, downloads, variants, cache/grid/VDF writes or media rows saved.
 - **Stage 1 owner report** ([manual checks](../docs/MANUAL-TESTS.md)): **PASS** 1–3 and 8–10, no failures reported. **NOT_VERIFIED** 4–7, including warm sync. Warm detection counters reported as zero. Build, scaling and launcher details unspecified.
@@ -22,7 +23,7 @@
 
 ## Blockers & Pending Decisions
 
-- **Code changes blocked on approval:** Stages 3–6 in [tasks.md](tasks.md).
+- **Code changes blocked on approval:** Stages 4–6 in [tasks.md](tasks.md).
 - **Decisions (`PENDING`):** `OQ-001`, `OQ-004`, `OQ-008` | **Unknown / unverified:** `OQ-006`, `OQ-007`, `OQ-009` → see [open-questions.md](open-questions.md).
 
 ## Ephemeral Note
@@ -31,4 +32,4 @@ Temporary reports are owner-managed and ignored under `.local-reports/`. Do not 
 
 ## Next Product Gate
 
-Stage 3 artwork, fallback and matching awaits explicit approval. See [task routing](workflows/CONTEXT.md). The one-time Git authorization ended after the Stage 1 commit `da9388b`.
+Stage 4 launcher detection awaits explicit approval. See [task routing](workflows/CONTEXT.md). The one-time Git authorization ended after the local Stage 2 commit `4e72634`. Further Git commands require fresh approval.

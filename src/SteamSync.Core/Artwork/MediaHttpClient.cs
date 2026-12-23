@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace SteamSync.Core.Artwork;
@@ -11,20 +14,31 @@ internal sealed class MediaHttpClient : IDisposable
     internal const string GridApi = "https://www.steamgriddb.com/api/v2";
     private readonly HttpClient _http;
     private readonly string _apiKey;
-    private readonly Provider _grid = new(3), _store = new(2), _images = new(4);
+    private readonly SemaphoreSlim _grid = new(3), _store = new(2), _images = new(4);
+    // Share cooldowns across operations, never requests, cancellation tokens or credentials.
+    // Injected transports have their own lifetime and isolated provider state.
+    private static readonly ConcurrentDictionary<string, Provider> Shared = new();
+    private static readonly ConditionalWeakTable<HttpMessageHandler, ConcurrentDictionary<string, Provider>> Injected = new();
+    private readonly ConcurrentDictionary<string, Provider> _providers;
+    private readonly string _gridIdentity;
     private readonly ConcurrentDictionary<string, Lazy<Task<byte[]>>> _inFlight = new();
 
-    private sealed class Provider(int limit)
+    private sealed class Provider
     {
-        public readonly SemaphoreSlim Slots = new(limit);
         private long _resumeAt;
         private int _consecutiveFailures;
+        private HttpStatusCode _reason;
 
-        public void BackOff(TimeSpan? retry)
+        public void BackOff(TimeSpan? retry, HttpStatusCode reason = HttpStatusCode.TooManyRequests)
         {
             var delay = retry ?? TimeSpan.FromMilliseconds(500);
-            var resume = Environment.TickCount64 + (long)Math.Clamp(delay.TotalMilliseconds, 50, 86_400_000);
-            lock (this) _resumeAt = Math.Max(_resumeAt, resume);
+            var resume = Environment.TickCount64 + (long)Math.Clamp(delay.TotalMilliseconds, 50, 300_000);
+            lock (this)
+            {
+                if (resume < _resumeAt) return;
+                _reason = reason;
+                Interlocked.Exchange(ref _resumeAt, resume);
+            }
         }
 
         public void Failed()
@@ -36,14 +50,20 @@ internal sealed class MediaHttpClient : IDisposable
 
         public void Succeeded() => Interlocked.Exchange(ref _consecutiveFailures, 0);
 
-        public async Task WaitAsync(CancellationToken ct)
+        public async Task EnterAsync(SemaphoreSlim slots, CancellationToken ct)
         {
             while (true)
             {
                 var delay = Interlocked.Read(ref _resumeAt) - Environment.TickCount64;
-                if (delay <= 0) return;
+                if (delay <= 0)
+                {
+                    await slots.WaitAsync(ct);
+                    if (Interlocked.Read(ref _resumeAt) <= Environment.TickCount64) return;
+                    slots.Release();
+                    continue;
+                }
                 if (delay > 5000)
-                    throw new HttpRequestException("Provider paused. Retry later.", null, HttpStatusCode.TooManyRequests);
+                    throw new HttpRequestException("Provider paused. Retry later.", null, _reason);
                 await Task.Delay((int)delay, ct);
             }
         }
@@ -52,6 +72,8 @@ internal sealed class MediaHttpClient : IDisposable
     public MediaHttpClient(string apiKey, HttpMessageHandler? handler)
     {
         _apiKey = apiKey.Trim();
+        _gridIdentity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_apiKey)));
+        _providers = handler == null ? Shared : Injected.GetOrCreateValue(handler);
         _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
         _http.Timeout = TimeSpan.FromSeconds(15);
         _http.MaxResponseContentBufferSize = 24 * 1024 * 1024;
@@ -86,21 +108,23 @@ internal sealed class MediaHttpClient : IDisposable
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             throw new InvalidDataException("Invalid media URL.");
 
-        var provider = image ? _images : url.StartsWith(GridApi + "/", StringComparison.Ordinal) ? _grid : _store;
-        await provider.Slots.WaitAsync(ct);
-        try
+        var slots = image ? _images : url.StartsWith(GridApi + "/", StringComparison.Ordinal) ? _grid : _store;
+        var identity = slots == _grid ? uri.IdnHost + ":" + _gridIdentity : uri.IdnHost;
+        var provider = _providers.GetOrAdd(identity, _ => new Provider());
+        for (var attempt = 0; ; attempt++)
         {
-            for (var attempt = 0; ; attempt++)
+            await provider.EnterAsync(slots, ct);
+            try
             {
-                await provider.WaitAsync(ct);
-
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                if (provider == _grid)
+                if (slots == _grid)
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
 
-                if (provider == _grid) Interlocked.Increment(ref GridRequests);
-                else if (provider == _store) Interlocked.Increment(ref StoreRequests);
-                using var response = await _http.SendAsync(request, ct);
+                if (slots == _grid) Interlocked.Increment(ref GridRequests);
+                else if (slots == _store) Interlocked.Increment(ref StoreRequests);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(_http.Timeout);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable
                     or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout)
                 {
@@ -110,11 +134,12 @@ internal sealed class MediaHttpClient : IDisposable
                     provider.BackOff(TimeSpan.FromMinutes(1));
                 }
 
-                if (provider == _grid && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    provider.BackOff(TimeSpan.FromMinutes(5));
+                if (slots == _grid && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                    provider.BackOff(TimeSpan.FromMinutes(5), response.StatusCode);
                 response.EnsureSuccessStatusCode();
+                await response.Content.LoadIntoBufferAsync(_http.MaxResponseContentBufferSize, timeout.Token);
+                var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
                 provider.Succeeded();
-                var bytes = await response.Content.ReadAsByteArrayAsync(ct);
                 if (image)
                 {
                     Interlocked.Increment(ref Downloads);
@@ -122,21 +147,21 @@ internal sealed class MediaHttpClient : IDisposable
                 }
                 return bytes;
             }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                                        ex is OperationCanceledException or HttpRequestException { StatusCode: null })
+            {
+                provider.Failed();
+                throw;
+            }
+            finally { slots.Release(); }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested &&
-                                    ex is OperationCanceledException or HttpRequestException { StatusCode: null })
-        {
-            provider.Failed();
-            throw;
-        }
-        finally { provider.Slots.Release(); }
     }
 
     public void Dispose()
     {
         _http.Dispose();
-        _grid.Slots.Dispose();
-        _store.Slots.Dispose();
-        _images.Slots.Dispose();
+        _grid.Dispose();
+        _store.Dispose();
+        _images.Dispose();
     }
 }

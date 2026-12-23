@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -58,6 +59,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         var ambiguous = Game(1003);
         ambiguous.SourceTitle = "Need for Speed Most Wanted";
         ambiguous.ManualVR = true;
+        old.StoreChecked = newer.StoreChecked = ambiguous.StoreChecked = true;
         using var provider = new Provider(_ => Json(new
         {
             success = true, data = new[]
@@ -109,6 +111,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
     {
         var game = Game();
         game.ManualVR = true;
+        game.StoreChecked = true;
         int calls = 0;
         using var provider = new Provider(_ =>
         {
@@ -120,6 +123,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         using var service = Service(provider);
         await service.EnrichAsync([game]);
         Assert.Equal(2, calls);
+        Assert.Null(game.RetryAfterUtc);
         Assert.False(game.MatchChecked);
         Assert.Equal(1, service.Failures);
     }
@@ -244,6 +248,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
     {
         using var provider = ArtworkProvider([0xff, 0x00, 0x55]);
         var game = Game();
+        game.StoreChecked = true;
         game.SteamGridDbId = 42;
         string grid = Path.Combine(_root, "grid");
         using (var service = Service(provider))
@@ -314,12 +319,16 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
             return limited;
         });
         var games = Enumerable.Range(1, 100).Select(i => Game((uint)i)).ToArray();
-        foreach (var game in games) game.ManualVR = true;
+        foreach (var game in games) game.StoreChecked = true;
         using var service = Service(provider);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await service.EnrichAsync(games, timeout.Token);
         Assert.InRange(provider.Calls, 1, 3);
-        Assert.All(games, game => Assert.NotNull(game.RetryAfterUtc));
+        int calls = provider.Calls;
+        using var next = Service(provider);
+        await next.EnrichAsync(games, timeout.Token);
+        Assert.Equal(calls, provider.Calls);
+        Assert.All(games, game => Assert.Null(game.RetryAfterUtc));
     }
 
     [Fact]
@@ -368,6 +377,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         var titanic = Game(2003);
         titanic.SourceTitle = "Titanic VR";
         titanic.ManualVR = true;
+        behemoth.StoreChecked = boneworks.StoreChecked = titanic.StoreChecked = true;
         using var provider = new Provider(url =>
         {
             var path = Uri.UnescapeDataString(url.AbsolutePath);
@@ -401,6 +411,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         var tie = Game(1003);
         tie.SourceTitle = "Story Part 2";
         moss.ManualVR = old.ManualVR = tie.ManualVR = true;
+        moss.StoreChecked = old.StoreChecked = tie.StoreChecked = true;
         using var provider = new Provider(url => Uri.UnescapeDataString(url.Segments.Last()) switch
         {
             "Moss Book II" => Json(new { success = true, data = new[] { new { id = 1, name = "Moss: Book II" } } }),
@@ -527,11 +538,12 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         Assert.Single(requests);
         var exact = Assert.Single(await service.SearchMatchesAsync("#23", "Most Wanted", default));
         Assert.Equal(23, exact.Id);
+        Assert.Equal(23, Assert.Single(await service.SearchMatchesAsync("steamgriddb.com/game/23", "", default)).Id);
         var preview = await service.GetCoverPreviewAsync(exact.Id, default);
         Assert.NotNull(preview);
         using var decoded = Image.Load(preview);
         Assert.True(decoded.Width > 0);
-        Assert.Equal(4, requests.Count);
+        Assert.Equal(5, requests.Count);
         Assert.Equal(0, service.GridWrites + service.CacheWrites);
         Assert.Empty(Directory.GetFiles(_root, "*", SearchOption.AllDirectories));
     }
@@ -545,6 +557,8 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         using (var media = Service(handler)) await media.SyncArtworkAsync([game], [Path.Combine(_root, "grid")]);
         int requests = handler.Calls;
         using var reopened = Service(handler, "");
+        using (File.Open(Path.Combine(_root, "cache", "media.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Null(await reopened.GetCoverPreviewAsync(42, default));
         Assert.NotNull(await reopened.GetCoverPreviewAsync(42, default));
         Assert.Equal(requests, handler.Calls);
     }
@@ -574,6 +588,254 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
             await Task.Delay(Timeout.Infinite, token);
             throw new InvalidOperationException();
         }
+    }
+
+    [Theory]
+    [InlineData("-openvr")]
+    [InlineData("--openxr")]
+    [InlineData("-oculus")]
+    public async Task StoreIdentityIsIndependentOfLocalVrAndManualOverride(string flag)
+    {
+        var game = Game();
+        game.LaunchArguments = flag;
+        game.ExePath = @"C:\Games\VR\flat.exe";
+        using var provider = new Provider(uri => uri.AbsolutePath switch
+        {
+            "/api/storesearch/" => Json(new { items = new[] { new { id = 21, name = "Example 2" } } }),
+            "/api/appdetails" => Json(new Dictionary<int, object>
+                { [21] = new { success = true, data = new { type = "game", categories = Array.Empty<int>() } } }),
+            "/api/v2/games/steam/21" => Json(new { success = true, data = new { id = 4 } }),
+            _ => throw new InvalidOperationException(uri.AbsolutePath)
+        });
+        using var service = Service(provider);
+        await service.EnrichAsync([game]);
+        Assert.True(game.IsVR);
+        Assert.Equal(4, game.SteamGridDbId);
+        game.LaunchArguments = "-openvrish";
+        await service.EnrichAsync([game]);
+        Assert.False(game.IsVR);
+        Assert.Equal(3, provider.Calls);
+        var manual = Game(2);
+        manual.ManualVR = true;
+        await service.EnrichAsync([manual]);
+        Assert.True(manual.IsVR);
+        Assert.Equal(21u, manual.OfficialSteamAppId);
+        Assert.Equal(4, manual.SteamGridDbId);
+    }
+
+    [Fact]
+    public async Task StoreTimeoutDoesNotBlockGridRetryAndDelistedIdIsTerminal()
+    {
+        var game = Game();
+        game.OfficialSteamAppId = 21;
+        int store = 0, grid = 0;
+        using var provider = new Provider(uri => uri.AbsolutePath switch
+        {
+            "/api/appdetails" => ++store == 1 ? throw new TaskCanceledException()
+                : Json(new Dictionary<int, object> { [21] = new { success = false } }),
+            "/api/v2/games/steam/21" => ++grid == 1 ? throw new HttpRequestException()
+                : Json(new { success = true, data = new { id = 4 } }),
+            _ => throw new InvalidOperationException(uri.AbsolutePath)
+        });
+        using var service = Service(provider);
+        await service.EnrichAsync([game]);
+        await service.EnrichAsync([game]);
+        Assert.Equal(4, game.SteamGridDbId);
+        Assert.Equal(1, store);
+        game.RetryAfterUtc = DateTime.UtcNow.AddSeconds(-1);
+        await service.EnrichAsync([game]);
+        await service.EnrichAsync([game]);
+        Assert.True(game.StoreChecked);
+        Assert.Equal(21u, game.OfficialSteamAppId);
+        Assert.Null(game.RetryAfterUtc);
+        Assert.Equal(2, store);
+        Assert.Equal(2, service.Failures);
+    }
+
+    [Theory]
+    [InlineData("Pokémon & Café 2", "Pokemon and Cafe II")]
+    [InlineData("Story XI", "Story 11")]
+    [InlineData("Story Chapter 12", "Story Chapter XII")]
+    public async Task MatchingPreservesInstallmentsAcrossSpellings(string source, string match)
+    {
+        var game = Game();
+        game.SourceTitle = source;
+        game.StoreChecked = true;
+        using var provider = new Provider(_ => Json(new { success = true, data = new[] { new { id = 11, name = match } } }));
+        using var service = Service(provider);
+        await service.EnrichAsync([game]);
+        Assert.Equal(11, game.SteamGridDbId);
+        Assert.Equal(1, provider.Calls);
+    }
+
+    [Fact]
+    public async Task FutureNumberIsNeverStrippedAsReleaseYear()
+    {
+        var game = Game();
+        game.SourceTitle = "Example 2077";
+        game.StoreChecked = true;
+        using var provider = new Provider(_ => Json(new { success = true, data = Array.Empty<object>() }));
+        using var service = Service(provider);
+        await service.EnrichAsync([game]);
+        Assert.Null(game.SteamGridDbId);
+        Assert.Equal(1, provider.Calls);
+    }
+
+    [Fact]
+    public async Task CaseInsensitiveOwnershipSurvivesReloadAndIncompleteBatchesClearStatus()
+    {
+        var game = Game();
+        game.SteamGridDbId = 42;
+        var grid = Path.Combine(_root, "grid");
+        using var provider = ArtworkProvider(Poster());
+        using var service = Service(provider);
+        await service.SyncArtworkAsync([game], [grid, grid.ToUpperInvariant() + "\\"]);
+        Assert.True(game.ArtworkCached);
+        Assert.Equal(5, service.GridWrites);
+        game.IsInstalled = false;
+        using var next = Service(provider, "");
+        await next.SyncArtworkAsync([game], [grid.ToUpperInvariant()]);
+        Assert.Equal(5, next.GridWrites);
+        Assert.True(game.ArtworkCached);
+
+        string blocked = Path.Combine(_root, "file");
+        File.WriteAllText(blocked, "fixture");
+        await next.SyncArtworkAsync([game], [grid, blocked]);
+        Assert.False(game.ArtworkCached);
+        game.ArtworkCached = true;
+        await next.SyncArtworkAsync([game], []);
+        Assert.False(game.ArtworkCached);
+        game.ArtworkCached = true;
+        await next.SyncArtworkAsync([game], [grid], profileIds: new Dictionary<uint, uint>());
+        Assert.False(game.ArtworkCached);
+        var duplicate = Game();
+        game.ArtworkCached = duplicate.ArtworkCached = true;
+        await next.SyncArtworkAsync([game, duplicate], [grid]);
+        Assert.False(game.ArtworkCached);
+        Assert.False(duplicate.ArtworkCached);
+    }
+
+    [Fact]
+    public async Task InvalidSingleCandidateFallsBackButManualMatchNeverReusesSteamBytes()
+    {
+        var game = Game();
+        game.SteamGridDbId = 42;
+        game.OfficialSteamAppId = 79;
+        string grid = Path.Combine(_root, "grid");
+        string path = Path.Combine(grid, "1001p.png");
+        byte[] fallback = Poster();
+        using var provider = new Provider(uri => uri.Host switch
+        {
+            "www.steamgriddb.com" => Json(new { success = true, data = new[] { new { url = "https://cdn.example/bad" } } }),
+            "cdn.example" => new HttpResponseMessage { Content = new ByteArrayContent([0, 1]) },
+            "cdn.akamai.steamstatic.com" => new HttpResponseMessage { Content = new ByteArrayContent(fallback) },
+            _ => throw new InvalidOperationException()
+        });
+        using (var cold = Service(provider)) await cold.SyncArtworkAsync([game], [grid]);
+        Assert.Equal(fallback, File.ReadAllBytes(path));
+        using (var preview = Service(provider, "")) Assert.Null(await preview.GetCoverPreviewAsync(42, default));
+        game.SetGridMatch(42);
+        using var empty = new Provider(_ => Json(new { success = true, data = Array.Empty<object>() }));
+        using (var manual = Service(empty))
+        {
+            await manual.SyncArtworkAsync([game], [grid]);
+            await manual.SyncArtworkAsync([game], [grid]);
+            Assert.False(game.ArtworkCached);
+            Assert.Equal(5, empty.Calls);
+            Assert.Equal(0, manual.GridWrites);
+        }
+        MediaService.RetryManualArtwork(Path.Combine(_root, "cache"), 42);
+        using var image = new Image<Rgba32>(20, 20, new Rgba32(12, 42, 255));
+        using var png = new MemoryStream();
+        image.SaveAsPng(png);
+        using var corrected = ArtworkProvider(png.ToArray());
+        using var retry = Service(corrected);
+        await retry.SyncArtworkAsync([game], [grid]);
+        Assert.True(game.ArtworkCached);
+        Assert.Equal(png.ToArray(), File.ReadAllBytes(path));
+        Assert.Equal(5, retry.GridWrites);
+    }
+
+    [Fact]
+    public async Task CorruptOriginalIsForgottenEvenWithoutDownloads()
+    {
+        var game = Game();
+        game.SteamGridDbId = 42;
+        var cache = Path.Combine(_root, "cache");
+        var manifest = Path.Combine(cache, "media-index.json");
+        using var provider = ArtworkProvider(Poster());
+        using (var cold = Service(provider)) await cold.SyncArtworkAsync([game], [Path.Combine(_root, "grid")]);
+        var path = ArtworkIndex.Load(manifest).Originals.Keys.First();
+        File.WriteAllText(path, "corrupt");
+        using var offline = Service(provider, "");
+        await offline.SyncArtworkAsync([game], [Path.Combine(_root, "other")]);
+        Assert.False(ArtworkIndex.Load(manifest).Originals.ContainsKey(path));
+        Assert.Equal(1, offline.CacheWrites);
+        Assert.False(game.ArtworkCached);
+    }
+
+    [Fact]
+    public void ConcurrentGridEditSurvivesFinalReplacementRace()
+    {
+        string path = Path.Combine(_root, "poster.png");
+        byte[] before = [1], edit = [2];
+        File.WriteAllBytes(path, before);
+        Assert.Throws<IOException>(() => ArtworkIndex.Write(path, [3], Convert.ToHexString(SHA256.HashData(before)),
+            replace: (temp, target, displaced) =>
+            {
+                File.WriteAllBytes(target, edit);
+                File.Replace(temp, target, displaced);
+            }));
+        Assert.Equal(edit, File.ReadAllBytes(Assert.Single(Directory.GetFiles(_root, "*.displaced"))));
+    }
+
+    [Fact]
+    public async Task DeniedKeyCannotPauseACorrectedKeyAndCdnBackoffIsHostSpecific()
+    {
+        using var provider = new CooldownProvider();
+        using var denied = Service(provider, "denied");
+        using var fixedKey = Service(provider);
+        var game = Game();
+        game.StoreChecked = true;
+        await denied.EnrichAsync([game]);
+        Assert.Null(game.RetryAfterUtc);
+        Assert.False(game.MatchChecked);
+        await fixedKey.EnrichAsync([game]);
+        Assert.Equal(42, game.SteamGridDbId);
+        using var http = new MediaHttpClient("", provider);
+        await Assert.ThrowsAsync<HttpRequestException>(() => http.DownloadAsync("https://offline.example/img", default));
+        Assert.Equal(new byte[] { 1 }, await http.DownloadAsync("https://other.example/img", default));
+        Assert.Equal(4, provider.Calls);
+    }
+
+    private sealed class CooldownProvider : HttpMessageHandler
+    {
+        public int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (request.RequestUri!.Host == "www.steamgriddb.com")
+                return Task.FromResult(request.Headers.Authorization?.Parameter == "denied"
+                    ? new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    : Json(new { success = true, data = new[] { new { id = 42, name = "Example II" } } }));
+            if (request.RequestUri.Host == "other.example")
+                return Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent([1]) });
+            var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromHours(2));
+            return Task.FromResult(limited);
+        }
+    }
+
+    [Fact]
+    public void AmbiguousLegacyOwnershipIsRejectedWithoutSelectingAnArbitraryHash()
+    {
+        string path = Path.Combine(_root, "index.json");
+        var entry = new ArtworkIndex.Output("sgdb-42p", new string('A', 64));
+        File.WriteAllText(path, JsonSerializer.Serialize(new
+        {
+            Written = new Dictionary<string, ArtworkIndex.Output> { ["Grid"] = entry, ["GRID"] = entry with { Variant = "other" } }
+        }));
+        Assert.Throws<InvalidDataException>(() => ArtworkIndex.Load(path));
     }
 
     private static byte[] Poster()

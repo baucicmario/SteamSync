@@ -32,17 +32,18 @@
 | `V2-UI-002` | One ordered UI dispatch path for add/clear. Opt-in file logging batches writes off the caller thread and drains on shutdown. A full 5,000-line queue counts skipped disk lines. |
 | `V2-BUG-001` | Verify executable paths via Windows file handles, refuse uncertain writes and report shutdown failures ahead of restart diagnostics. |
 
-## Stage 3 — Artwork, Fallback & Matching (`AWAITING_APPROVAL` | High)
-- **Scope:** `src/SteamSync.Core/Artwork/`, `src/SteamSync.Core/Utilities/`, `tests/SteamSync.Core.Tests/`
-- **Gate:** New artwork/case/fallback/VR tests + warm 100/1,000 benchmark still 0 remote/write churn.
-| ID | Summary |
+## Stage 3 — Artwork, Fallback & Matching (`COMPLETE` | High)
+- **Scope:** Core artwork, VR detection, affected persistence and edit paths, isolated tests.
+- **Gate:** Release build, isolated suite and warm 100/1,000 game checks **PASS**. See [status](status.md) for results and limitations.
+
+| ID | Outcome |
 |---|---|
-| `V2-ART-001` | Case-sensitive `ArtworkIndex` dictionaries break ownership tracking on Windows |
-| `V2-ART-002` | Multi-profile / early-return artwork failures keep stale `ArtworkCached = true` |
-| `V2-ART-003` | Steam CDN fallback cached under `sgdb-{id}` can contaminate manual Fix Match selections |
-| `V2-ART-004` | `EnrichAsync` skips Store lookup when VR known, shares retry timer, loops on bad Store ID, drops backoff |
-| `V2-ART-005` | `ArtworkIndex.Write` TOCTOU, unlocked preview read, unpersisted `Originals` cleanup, duplicate `gridDirectories`, single-candidate skip |
-| `V2-ART-006` | Title normalization, numeral/diacritic/`&` matching gaps, sticky `AutoVR`, stale `MissingUntil` |
+| `V2-ART-001` | Case-insensitive ownership survives reload. Ambiguous case collisions invalidate the index conservatively. |
+| `V2-ART-002` | Require complete artwork across available, synchronized profiles. Failed batches and missing IDs clear stale success. |
+| `V2-ART-003` | Separate Steam fallback and Grid cache identities. Manual matches and previews use only verified Grid sources. |
+| `V2-ART-004` | Resolve Store identity independently of VR for automatic matching. Store-only row timer, process-local cooldowns per host and Grid key, terminal unavailable AppIDs. |
+| `V2-ART-005` | Check displaced fingerprints, lock preview reads, persist stale cache cleanup, deduplicate grid paths and validate sole candidates. |
+| `V2-ART-006` | Normalize accents, ampersands and installment numbers while preserving ties and future title years. Recompute VR evidence, accept Grid URLs and clear manual misses on save. |
 
 ## Stage 4 — Launcher Detection (`AWAITING_APPROVAL` | Medium–High)
 - **Scope:** `src/SteamSync.Core/Detection/`, `tests/SteamSync.Core.Tests/` | **Gate:** Isolated detector fixtures + live scan log check.

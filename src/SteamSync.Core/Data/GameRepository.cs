@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using System.Runtime.CompilerServices;
 using SteamSync.Core.Models;
+using SteamSync.Core.Utilities;
 
 namespace SteamSync.Core.Data;
 
@@ -161,13 +162,13 @@ public class GameRepository
                 }
                 game.ManualMatchId = old.ManualMatchId;
                 game.ManualVR = old.ManualVR;
-                game.AutoVR = game.IsVR ? true : old.AutoVR;
-                game.IsVR = game.ManualVR ?? game.AutoVR ?? old.IsVR;
+                game.AutoVR = old.AutoVR;
                 game.IconPath ??= old.IconPath;
                 game.SteamGridDbId = old.SteamGridDbId ?? game.SteamGridDbId;
                 game.OfficialSteamAppId = old.OfficialSteamAppId ?? game.OfficialSteamAppId;
                 game.MatchChecked = old.MatchChecked;
                 game.StoreChecked = old.StoreChecked;
+                VrDetectionUtility.Refresh(game, detectorEvidence: game.IsVR);
                 game.NeedsMatchReview = old.NeedsMatchReview;
                 game.RetryAfterUtc = old.RetryAfterUtc;
                 game.ArtworkCached = old.ArtworkCached;
@@ -254,8 +255,9 @@ public class GameRepository
         using var command = _db.Connection.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
-            UPDATE Games SET IsSelected=@selected, ManualVR=@vr, IsVR=coalesce(@vr, AutoVR, IsVR)
-            WHERE Id=@id AND (IsSelected, ManualVR, IsVR) IS NOT (@selected, @vr, coalesce(@vr, AutoVR, IsVR))
+            UPDATE Games SET IsSelected=@selected, ManualVR=@vr,
+                IsVR=coalesce(@vr, CASE WHEN ManualVR IS NOT NULL THEN AutoVR END, IsVR)
+            WHERE Id=@id AND (IsSelected, ManualVR) IS NOT (@selected, @vr)
             """;
         var id = command.Parameters.Add("@id", SqliteType.Integer);
         var selected = command.Parameters.Add("@selected", SqliteType.Integer);

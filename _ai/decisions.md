@@ -28,10 +28,13 @@
 - **Explicitly rejected (not suited to brownfield C#):** `stages/01-.../input|output` conveyor-belt folders (designed for linear content pipelines, not random-access codebases), a duplicate root `CONTEXT.md` beside auto-loaded `AGENTS.md`, and a separate `memory/` folder duplicating `_ai/decisions.md` + `_ai/status.md`.
 
 ### DEC-006 — Local task continuity
-- **2026-12-23 · APPROVED by owner.** Keep one ignored, client-independent [working snapshot](workflows/session.md#snapshot) separate from durable ICM records. Primary checkpoint maintenance alone is allowed in read-only reviews unless all writes are forbidden. Optional workers inherit scope and cannot approve or coordinate work.
+- **2026-12-23 · APPROVED by owner.** Keep one ignored, client-independent [working snapshot](workflows/session.md#snapshot) separate from durable ICM records. Primary checkpoint maintenance alone is allowed in read-only reviews unless all writes are forbidden. Secondary workers inherit scope and cannot approve or coordinate work.
 
 ### DEC-007 — Stage 2 runtime and package baseline
 - **2026-12-23 · APPROVED by owner.** Move Core, UI and tests to .NET 10 LTS while retaining the Windows target. Remove unused DataGrid and its theme. The UI and tests require Microsoft.NETCore.App 10.0.16 or a later 10.0 patch for [the JSON fix](https://github.com/advisories/GHSA-jhxf-6qff-p2jg). Set the floor on that framework only to avoid overriding the Windows SDK reference. Keep the existing build target unchanged.
+
+### DEC-008 — Antigravity delegation
+- **Owner direction.** Use [Antigravity](workflows/session.md#antigravity) selectively for net token savings or meaningful independent review. The primary verifies results and remains accountable.
 
 ## OBSERVED — Existing Product Architecture Choices
 

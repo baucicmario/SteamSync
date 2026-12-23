@@ -1,6 +1,6 @@
 # Workflows — Task-Type Routing
 
-After [root startup](../../AGENTS.md), use the [session workflow](session.md) for recovery, checkpoint maintenance, concise replies and optional delegation. Its administrative checkpoint exception applies across contracts unless all writes are forbidden. Apply the matching contract to each authorized subtask.
+After [root startup](../../AGENTS.md), use the [session workflow](session.md) for recovery, checkpoint maintenance and concise replies. Apply [Antigravity delegation](session.md#antigravity) across contracts without expanding their scope. The administrative checkpoint exception applies unless all writes are forbidden.
 
 | Task Type | Contract | Default Allowed Scope |
 |---|---|---|

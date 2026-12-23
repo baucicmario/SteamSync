@@ -42,7 +42,7 @@ Essential deltas and durable references.
 ## Verification
 Commands or checks with PASS, FAIL or NOT_VERIFIED.
 ## Delegated work
-Worker, scope, status, output location and unverified returns.
+Worker/model, scope, status, output location and primary verification, or None.
 ## Remaining work
 Ordered checklist.
 ## Blockers
@@ -68,7 +68,7 @@ Apply root limits. Omit empty fields, routine checkpoint details and worker usag
 
 ## Antigravity
 
-Optional and owner-authorized within task scope. Use a fresh `agy -p "prompt"` or `agy --model <listed-id> -p "prompt"`. Per-session selection confirmed by `agy --help`. `agy models` listed these IDs on 2026-12-23.
+**Primary coordinators only.** Owner-authorized within task scope. Follow the [root delegation rule](../../AGENTS.md). Use a fresh `agy -p "prompt"` or `agy --model <listed-id> -p "prompt"`. Per-session selection confirmed by `agy --help`. `agy models` listed these IDs on 2026-12-23.
 
 | Helium | Hydrogen |
 |---|---|
@@ -79,9 +79,10 @@ Optional and owner-authorized within task scope. Use a fresh `agy -p "prompt"` o
 
 Prefer either family when available and suitable. Choose by demonstrated capability, complexity and reliability. Listing alone establishes no inference quality, price or quota. Recheck availability when uncertain. If selection is unavailable, use the configured model only if appropriate or proceed independently. Never change global preferences, subscriptions or bypass permissions.
 
-Delegate only when expected token savings, throughput or independent scrutiny outweigh setup, context, verification, risk and usage limits. Prefer local commands for mechanical checks. Skip trivial or already answered tasks. Suitable work includes bounded searches, call maps, report extraction, documentation checks, defect review, coverage gaps, synthetic fixtures, isolated tests and filtered failures.
+1. Prefer a local command for mechanical checks. Delegate when a short answer replaces substantial reading or an independent review materially reduces risk. Skip redundant work and account for briefing, verification and quota costs.
+2. Give exact paths, one testable question and the evidence needed. Continue independent work. Record actual assignments and verification in the checkpoint. No minimum call count or mandatory second review.
 
-Primary retains architecture, cross-component integration, integrity, ownership, security, migrations, concurrency, critical logic, ambiguity, approval decisions, conflict resolution and final verification. Assign disjoint files only for authorized edits. Pass minimal paths and IDs, never repository dumps, conversations, secrets, private runtime data or unrelated personal information. Verify returns with targeted evidence, avoid duplicate investigations and stop unreliable or costly attempts. Never wait on optional delegation when independent work can proceed. For larger tasks use a scoped report under `.local-reports/` only with authorization and read relevant portions only.
+Primary retains architecture, cross-component integration, integrity, ownership, security, migrations, concurrency, critical logic, ambiguity, approval decisions, conflict resolution and final verification. Assign disjoint files only for authorized edits. Pass minimal paths and IDs, never repository dumps, conversations, secrets, private runtime data or unrelated personal information. Verify returns with targeted evidence, avoid duplicate investigations and stop unreliable or costly attempts. If a worker stalls, continue independently and verify any partial work before relying on it. For larger tasks use a scoped report under `.local-reports/` only with authorization and read relevant portions only.
 
 ### Worker prompt
 
@@ -89,7 +90,7 @@ Primary retains architecture, cross-component integration, integrity, ownership,
 Read AGENTS.md and follow all applicable project restrictions.
 You are a secondary worker for SteamSync.
 
-Task: [bounded objective]
+Task: [one testable question or bounded deliverable and required evidence]
 Relevant context: [necessary paths, IDs and constraints]
 Allowed actions: [read-only or explicitly authorized changes]
 Files you may modify: [exact paths or NONE]
