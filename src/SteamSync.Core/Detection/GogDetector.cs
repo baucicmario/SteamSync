@@ -9,7 +9,7 @@ namespace SteamSync.Core.Detection;
 /// Detects GOG Galaxy games via Windows registry entries (for installed games)
 /// and the GOG Galaxy SQLite database (for all owned games).
 /// </summary>
-public class GogDetector : IGameDetector
+public class GogDetector : DetectorStatus, IGameDetector
 {
     public string Name => "GOG Galaxy";
     public string PlatformId => "GOG";
@@ -28,6 +28,7 @@ public class GogDetector : IGameDetector
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
+        StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan Windows Registry for installed games
@@ -36,6 +37,7 @@ public class GogDetector : IGameDetector
             using var gogKey = Registry.LocalMachine.OpenSubKey(RegistryPath);
             if (gogKey != null)
             {
+                InventoryRead = true;
                 foreach (var subKeyName in gogKey.GetSubKeyNames())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -43,7 +45,7 @@ public class GogDetector : IGameDetector
                     try
                     {
                         using var gameKey = gogKey.OpenSubKey(subKeyName);
-                        if (gameKey == null) continue;
+                        if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                         var gameName = gameKey.GetValue("gameName") as string;
                         var path = gameKey.GetValue("path") as string;
@@ -59,27 +61,34 @@ public class GogDetector : IGameDetector
                             exePath = Path.IsPathRooted(exe) ? exe : Path.Combine(path ?? "", exe);
                         }
 
+                        if (!CheckInstall(path) || !File.Exists(exePath))
+                        {
+                            Warn($"Cannot verify installed GOG executable for {subKeyName}");
+                            continue;
+                        }
+
                         gamesMap[subKeyName] = new DetectedGame
                         {
                             Title = gameName,
                             Platform = PlatformId,
                             IsOwned = true,
-                            IsInstalled = !string.IsNullOrWhiteSpace(path) && Directory.Exists(path),
+                            IsInstalled = true,
                             ExePath = exePath,
                             StartDir = path,
-                            LaunchArguments = subKeyName,
+                            SourceId = subKeyName,
+                            LaunchArguments = gameKey.GetValue("launchParam") as string,
                         };
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[GogDetector] Error reading registry key {subKeyName}: {ex.Message}");
+                        Warn($"Error reading registry key {subKeyName}: {ex.Message}");
                     }
                 }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[GogDetector] Error reading registry: {ex.Message}");
+            Warn($"Error reading registry: {ex.Message}");
         }
 
         // 2. Scan GOG Galaxy SQLite Database for all owned games
@@ -133,20 +142,20 @@ public class GogDetector : IGameDetector
                                     IsInstalled = false,
                                     ExePath = null,
                                     StartDir = null,
-                                    LaunchArguments = gameId,
+                                    SourceId = gameId,
                                 };
                             }
                         }
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[GogDetector] Error parsing game metadata for {releaseKey}: {ex.Message}");
+                        Warn($"Error parsing game metadata for {releaseKey}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[GogDetector] Error reading Galaxy DB: {ex.Message}");
+                Warn($"Error reading Galaxy DB: {ex.Message}");
             }
         }
 

@@ -1,12 +1,11 @@
-using System.Diagnostics;
-using System.Text.Json;
+using Windows.Management.Deployment;
 using System.Xml.Linq;
 using SteamSync.Core.Models;
 
 namespace SteamSync.Core.Detection;
 
 /// <summary>
-/// Detects installed Xbox / Windows Store games using PowerShell (Get-AppxPackage).
+/// Detects installed Xbox / Windows Store games from the current user's Windows package inventory.
 /// 
 /// Note: Due to Xbox app limitations, offline detection of uninstalled owned games is not possible. 
 /// The Xbox app does not maintain a local, human-readable database of a user's library.
@@ -14,160 +13,113 @@ namespace SteamSync.Core.Detection;
 /// which cannot be accessed offline or easily replicated without an online OAuth flow.
 /// Therefore, this detector is strictly limited to locally installed Appx/MSIXVC packages.
 /// </summary>
-public class XboxDetector : IGameDetector
+public class XboxDetector : DetectorStatus, IGameDetector
 {
     public string Name => "Xbox (Installed)";
     public string PlatformId => "Xbox";
 
-    public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
-    {
-        var games = new List<DetectedGame>();
+    internal sealed record PackageInfo(string Name, string Family, string Location);
+    private readonly Func<CancellationToken, IEnumerable<PackageInfo>> _inventory;
 
+    public XboxDetector() => _inventory = ReadPackages;
+    internal XboxDetector(Func<CancellationToken, IEnumerable<PackageInfo>> inventory) => _inventory = inventory;
+
+    public Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
+    {
+        StartScan(cancellationToken);
+        var games = new List<DetectedGame>();
         try
         {
-            // Execute PowerShell to get installed Appx packages and their InstallLocation.
-            // We only look for Main packages to avoid dependencies.
-            var startInfo = new ProcessStartInfo
+            foreach (var package in _inventory(cancellationToken))
             {
-                FileName = "powershell.exe",
-                Arguments = "-NoProfile -Command \"Get-AppxPackage -PackageTypeFilter Main | Select-Object -Property Name, PackageFamilyName, InstallLocation | ConvertTo-Json -Compress\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-
-            using var process = Process.Start(startInfo);
-            if (process == null) return games;
-
-            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            var output = await outputTask;
-
-            if (string.IsNullOrWhiteSpace(output))
-                return games;
-
-            using var doc = JsonDocument.Parse(output);
-            
-            // Output can be a single object or an array.
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var element in doc.RootElement.EnumerateArray())
-                {
-                    ProcessPackageElement(element, games);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                ProcessPackage(package, games);
             }
-            else if (doc.RootElement.ValueKind == JsonValueKind.Object)
-            {
-                ProcessPackageElement(doc.RootElement, games);
-            }
+            InventoryRead = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[XboxDetector] Error retrieving Xbox games: {ex.Message}");
+            Warn($"Error retrieving Xbox games: {ex.Message}");
         }
-
-        return games;
+        return Task.FromResult<IReadOnlyList<DetectedGame>>(games);
     }
 
-    private void ProcessPackageElement(JsonElement element, List<DetectedGame> games)
+    private IEnumerable<PackageInfo> ReadPackages(CancellationToken token)
     {
-        var name = element.TryGetProperty("Name", out var n) ? n.GetString() : null;
-        var packageFamilyName = element.TryGetProperty("PackageFamilyName", out var pfn) ? pfn.GetString() : null;
-        var installLocation = element.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
+        var manager = new PackageManager();
+        foreach (var package in manager.FindPackagesForUserWithPackageTypes(string.Empty, PackageTypes.Main))
+        {
+            token.ThrowIfCancellationRequested();
+            PackageInfo info;
+            try
+            {
+                info = new(package.Id.Name, package.Id.FamilyName, package.InstalledLocation.Path);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Warn($"Cannot access package location: {ex.Message}");
+                continue;
+            }
+            yield return info;
+        }
+    }
 
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(installLocation))
+    private void ProcessPackage(PackageInfo package, List<DetectedGame> games)
+    {
+        var (name, packageFamilyName, installLocation) = package;
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(installLocation) ||
+            !LauncherActions.ValidId(packageFamilyName))
+        {
+            Warn($"Package metadata unavailable for {name}");
             return;
-
-        var manifestPath = Path.Combine(installLocation, "AppxManifest.xml");
-        if (!File.Exists(manifestPath))
-            return;
+        }
 
         try
         {
-            var xDoc = XDocument.Load(manifestPath);
-            var ns = xDoc.Root?.GetDefaultNamespace() ?? XNamespace.None;
-            var uapNs = xDoc.Root?.GetNamespaceOfPrefix("uap") ?? "http://schemas.microsoft.com/appx/manifest/uap/windows10";
-
-            // Find properties element
-            var properties = xDoc.Root?.Element(ns + "Properties");
-            if (properties == null) return;
-
-            var category = properties.Element(ns + "Category")?.Value;
-            var displayName = properties.Element(ns + "DisplayName")?.Value;
-
-            // Xbox / MS Store games usually have a category containing "game".
-            // However, some games (like Sea of Thieves) omit Category. For those, we check:
-            // 1. If any application executable is GameLaunchHelper.exe
-            // 2. If it has Xbox Live protocols (ms-xbl-*)
-            bool isGame = !string.IsNullOrEmpty(category) && category.Contains("game", StringComparison.OrdinalIgnoreCase);
-            string? appId = null;
-
-            var appsElement = xDoc.Root?.Element(ns + "Applications");
-            if (appsElement != null)
+            var file = new FileInfo(Path.Combine(installLocation, "AppxManifest.xml"));
+            var app = Cache == null ? ReadGame(file) : Cache.Read(file, () => ReadGame(file));
+            if (app == null) return;
+            var game = new DetectedGame
             {
-                var firstApp = appsElement.Elements(ns + "Application").FirstOrDefault();
-                appId = firstApp?.Attribute("Id")?.Value ?? "App";
-
-                if (!isGame)
-                {
-                    foreach (var app in appsElement.Elements(ns + "Application"))
-                    {
-                        var exec = app.Attribute("Executable")?.Value;
-                        if (!string.IsNullOrEmpty(exec) && exec.Contains("GameLaunchHelper", StringComparison.OrdinalIgnoreCase))
-                        {
-                            isGame = true;
-                            break;
-                        }
-
-                        var exts = app.Element(ns + "Extensions");
-                        if (exts != null)
-                        {
-                            foreach (var ext in exts.Elements(uapNs + "Extension"))
-                            {
-                                var protocol = ext.Element(uapNs + "Protocol");
-                                var protocolName = protocol?.Attribute("Name")?.Value;
-                                if (!string.IsNullOrEmpty(protocolName) && protocolName.StartsWith("ms-xbl-", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    isGame = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (isGame) break;
-                    }
-                }
-            }
-
-            if (isGame)
-            {
-                // Handle ms-resource string indirection if possible, otherwise use name
-                var title = !string.IsNullOrEmpty(displayName) && !displayName.StartsWith("ms-resource:") 
-                    ? displayName 
-                    : name;
-
-                var explorerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                var exePath = File.Exists(explorerPath) ? explorerPath : "explorer.exe";
-                var launchArgs = !string.IsNullOrWhiteSpace(packageFamilyName)
-                    ? $"shell:AppsFolder\\{packageFamilyName}!{appId ?? "App"}"
-                    : string.Empty;
-
-                games.Add(new DetectedGame
-                {
-                    Title = title,
-                    Platform = PlatformId,
-                    IsOwned = true,
-                    IsInstalled = true,
-                    StartDir = installLocation,
-                    ExePath = exePath,
-                    LaunchArguments = launchArgs
-                });
-            }
+                Title = string.IsNullOrWhiteSpace(app.DisplayName) || app.DisplayName.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase)
+                    ? name : app.DisplayName,
+                Platform = PlatformId,
+                SourceId = $"{packageFamilyName}!{app.Id}",
+                IsOwned = true,
+                IsInstalled = true,
+                StartDir = installLocation,
+                ExePath = LauncherActions.Explorer,
+                LaunchArguments = $@"shell:AppsFolder\{packageFamilyName}!{app.Id}"
+            };
+            LauncherActions.SetProtocol(game, $"ms-windows-store://pdp/?PFN={packageFamilyName}");
+            games.Add(game);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore XML parsing errors for individual manifests
+            Warn($"Error reading package {name}: {ex.Message}");
         }
+    }
+
+    private sealed record PackageGame(string Id, string? DisplayName);
+
+    private static PackageGame? ReadGame(FileInfo file)
+    {
+        var root = XDocument.Load(file.FullName).Root ?? throw new InvalidDataException("Missing package.");
+        var ns = root.Name.Namespace;
+        var properties = root.Element(ns + "Properties") ?? throw new InvalidDataException("Missing package properties.");
+        var category = properties.Element(ns + "Category")?.Value;
+        var apps = root.Element(ns + "Applications")?.Elements(ns + "Application").ToArray() ?? [];
+        var matches = apps.Where(app =>
+            app.Attribute("Executable")?.Value.Contains("GameLaunchHelper", StringComparison.OrdinalIgnoreCase) == true ||
+            app.Descendants().Any(e => e.Name.LocalName == "Protocol" &&
+                e.Attribute("Name")?.Value.StartsWith("ms-xbl-", StringComparison.OrdinalIgnoreCase) == true)).ToArray();
+        if (matches.Length == 0 && category?.Contains("game", StringComparison.OrdinalIgnoreCase) == true)
+            matches = apps;
+        if (matches.Length == 0) return null;
+        if (matches.Length > 1) throw new InvalidDataException("Ambiguous game application entries.");
+        var id = matches[0].Attribute("Id")?.Value;
+        if (!LauncherActions.ValidId(id)) throw new InvalidDataException("Missing or invalid application ID.");
+        return new PackageGame(id!, properties.Element(ns + "DisplayName")?.Value);
     }
 
     /// <summary>

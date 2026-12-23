@@ -26,11 +26,11 @@ public static class ExecutableMetadataReader
 
             // Prefer ProductName (most likely to be "Cyberpunk 2077", "The Witcher 3", etc.)
             if (!string.IsNullOrWhiteSpace(info.ProductName) && IsUsefulMetadata(info.ProductName))
-                return info.ProductName.Trim();
+                return TitleSanitizer.Sanitize(info.ProductName);
 
             // Fall back to FileDescription
             if (!string.IsNullOrWhiteSpace(info.FileDescription) && IsUsefulMetadata(info.FileDescription))
-                return info.FileDescription.Trim();
+                return TitleSanitizer.Sanitize(info.FileDescription);
 
             return null;
         }
@@ -42,26 +42,34 @@ public static class ExecutableMetadataReader
     }
 
     /// <summary>
+    /// Generic engine, framework, or launcher umbrella names that should not be used
+    /// as standalone game titles when cleaner folder names exist.
+    /// </summary>
+    private static readonly HashSet<string> GenericNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Unity", "Unreal Engine", "UnrealEngine", "UE4", "UE5",
+        "Godot Engine", "GameMaker", "RPG Maker",
+        "Application", "Game", "Launcher",
+        "Setup", "Installer", "Uninstall",
+        "CrashHandler", "CrashReporter",
+        "DirectX", "Microsoft", ".NET",
+        "Call of Duty", "Call of Duty HQ",
+    };
+
+    /// <summary>
     /// Determines if a metadata string contains useful information (not just a generic
     /// engine name or the exe filename repeated).
     /// </summary>
-    private static bool IsUsefulMetadata(string value)
+    public static bool IsUsefulMetadata(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
             return false;
 
-        // Filter out generic engine/framework names that aren't game titles
-        var genericNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "Unity", "Unreal Engine", "UnrealEngine", "UE4", "UE5",
-            "Godot Engine", "GameMaker", "RPG Maker",
-            "Application", "Game", "Launcher",
-            "Setup", "Installer", "Uninstall",
-            "CrashHandler", "CrashReporter",
-            "DirectX", "Microsoft", ".NET",
-        };
+        var sanitized = TitleSanitizer.Sanitize(value);
+        if (string.IsNullOrWhiteSpace(sanitized))
+            return false;
 
-        return !genericNames.Contains(value.Trim());
+        return !GenericNames.Contains(sanitized);
     }
 
     /// <summary>

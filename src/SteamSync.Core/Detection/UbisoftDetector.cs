@@ -9,7 +9,7 @@ namespace SteamSync.Core.Detection;
 /// and the local Ubisoft Connect configurations cache for all owned (including uninstalled) games.
 /// Cache location: %LocalAppData%\Ubisoft Game Launcher\cache\configuration\configurations
 /// </summary>
-public class UbisoftDetector : IGameDetector
+public class UbisoftDetector : DetectorStatus, IGameDetector
 {
     public string Name => "Ubisoft Connect";
     public string PlatformId => "Ubisoft";
@@ -33,6 +33,7 @@ public class UbisoftDetector : IGameDetector
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
+        StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan Windows Registry for installed games
@@ -57,6 +58,7 @@ public class UbisoftDetector : IGameDetector
             {
                 using var installsKey = Registry.LocalMachine.OpenSubKey(regPath);
                 if (installsKey == null) continue;
+                InventoryRead = true;
 
                 foreach (var subKeyName in installsKey.GetSubKeyNames())
                 {
@@ -65,10 +67,10 @@ public class UbisoftDetector : IGameDetector
                     try
                     {
                         using var gameKey = installsKey.OpenSubKey(subKeyName);
-                        if (gameKey == null) continue;
+                        if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                         var installDir = gameKey.GetValue("InstallDir") as string;
-                        if (string.IsNullOrWhiteSpace(installDir) || !Directory.Exists(installDir))
+                        if (!CheckInstall(installDir))
                             continue;
 
                         var folderName = Path.GetFileName(installDir.TrimEnd('\\', '/'));
@@ -83,18 +85,18 @@ public class UbisoftDetector : IGameDetector
                             IsInstalled = true,
                             ExePath = exePath,
                             StartDir = installDir,
-                            LaunchArguments = $"uplay://launch/{subKeyName}/0",
+                            SourceId = subKeyName,
                         };
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[UbisoftDetector] Error reading registry key {subKeyName}: {ex.Message}");
+                        Warn($"Error reading registry key {subKeyName}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[UbisoftDetector] Error reading registry path {regPath}: {ex.Message}");
+                Warn($"Error reading registry path {regPath}: {ex.Message}");
             }
         }
     }
@@ -155,7 +157,7 @@ public class UbisoftDetector : IGameDetector
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[UbisoftDetector] Error parsing game metadata for ID {item.UplayId}: {ex.Message}");
+                    Warn($"Error parsing game metadata for ID {item.UplayId}: {ex.Message}");
                 }
             }
 
@@ -176,19 +178,20 @@ public class UbisoftDetector : IGameDetector
 
                 var uplayIdStr = p.uplay_id.ToString();
                 var installIdStr = p.install_id.ToString();
+                if (p.uplay_id == 0 && p.install_id == 0) continue;
 
                 // Check if this game is already detected as installed
                 bool foundInstalled = false;
-                if (gamesMap.TryGetValue(uplayIdStr, out var installedByUplayId))
+                if (p.uplay_id != 0 && gamesMap.TryGetValue(uplayIdStr, out var installedByUplayId))
                 {
                     installedByUplayId.Title = title;
-                    gamesMap[installIdStr] = installedByUplayId;
+                    if (p.install_id != 0) gamesMap[installIdStr] = installedByUplayId;
                     foundInstalled = true;
                 }
-                else if (gamesMap.TryGetValue(installIdStr, out var installedByInstallId))
+                else if (p.install_id != 0 && gamesMap.TryGetValue(installIdStr, out var installedByInstallId))
                 {
                     installedByInstallId.Title = title;
-                    gamesMap[uplayIdStr] = installedByInstallId;
+                    if (p.uplay_id != 0) gamesMap[uplayIdStr] = installedByInstallId;
                     foundInstalled = true;
                 }
 
@@ -203,17 +206,17 @@ public class UbisoftDetector : IGameDetector
                         IsInstalled = false,
                         ExePath = null,
                         StartDir = null,
-                        LaunchArguments = $"uplay://launch/{primaryId}/0",
+                        SourceId = primaryId,
                     };
 
-                    gamesMap[uplayIdStr] = detected;
-                    gamesMap[installIdStr] = detected;
+                    if (p.uplay_id != 0) gamesMap[uplayIdStr] = detected;
+                    if (p.install_id != 0) gamesMap[installIdStr] = detected;
                 }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[UbisoftDetector] Error reading configurations cache: {ex.Message}");
+            Warn($"Error reading configurations cache: {ex.Message}");
         }
     }
 
@@ -276,7 +279,7 @@ public class UbisoftDetector : IGameDetector
     /// Finds the most likely main game executable in a directory,
     /// filtering out known non-game executables.
     /// </summary>
-    private static string? FindMainExecutable(string directory)
+    private string? FindMainExecutable(string directory)
     {
         try
         {
@@ -286,8 +289,9 @@ public class UbisoftDetector : IGameDetector
                 .OrderByDescending(e => new FileInfo(e).Length) // Largest exe is usually the game
                 .FirstOrDefault();
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            Warn($"Cannot inspect {directory}: {ex.Message}");
             return null;
         }
     }

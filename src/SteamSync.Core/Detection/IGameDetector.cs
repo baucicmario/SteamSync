@@ -4,7 +4,7 @@ namespace SteamSync.Core.Detection;
 
 /// <summary>
 /// Interface for all game detectors. Each implementation scans a specific source
-/// (launcher, custom folder, Playnite worker) and returns detected games.
+/// (launcher or custom folder) and returns detected games.
 /// </summary>
 public interface IGameDetector
 {
@@ -16,8 +16,8 @@ public interface IGameDetector
 
     /// <summary>
     /// Scans for games and returns all detected titles.
-    /// Implementations should handle their own errors gracefully and return
-    /// an empty list rather than throwing.
+    /// Surface partial reads through DetectorStatus or throw.
+    /// A failed scan must not be interpreted as an empty inventory.
     /// </summary>
     Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default);
 }

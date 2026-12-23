@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.IO.Enumeration;
+using System.Text;
 using SteamSync.Core.Logging;
 using SteamSync.Core.Models;
 using SteamSync.Core.Utilities;
@@ -9,7 +12,7 @@ namespace SteamSync.Core.Detection;
 /// Applies an expanded blacklist, reads .exe metadata for title extraction,
 /// and falls back to regex-sanitized folder names for SteamGridDB matching.
 /// </summary>
-public class CustomFolderScanner : IGameDetector
+public class CustomFolderScanner : DetectorStatus, IGameDetector
 {
     public string Name => "Custom Folders";
     public string PlatformId => "Custom";
@@ -49,6 +52,7 @@ public class CustomFolderScanner : IGameDetector
         // Common support files
         "report.exe", "bugreport.exe", "sendbug.exe",
         "7z.exe", "7za.exe",
+        "bb-probe.exe", "bb-gpu-capabilities.exe",
     };
 
     /// <summary>Patterns that indicate a file is likely NOT the main game executable.</summary>
@@ -65,142 +69,148 @@ public class CustomFolderScanner : IGameDetector
         _logger = logger ?? new SyncLogger();
     }
 
-    public Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
-    {
-        var games = new List<DetectedGame>();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    internal HashSet<string> CompletedRoots { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal HashSet<string> IncompleteRoots { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var rootDir in _scanDirectories)
+    private sealed class Counts
+    {
+        public int Files, Directories, Executables;
+    }
+
+    public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
+    {
+        StartScan(cancellationToken);
+        CompletedRoots.Clear();
+        IncompleteRoots.Clear();
+        var games = new List<DetectedGame>();
+        foreach (var root in _scanDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            if (!Directory.Exists(rootDir))
-            {
-                _logger.Log("Scanner", $"Directory does not exist, skipping: {rootDir}");
-                continue;
-            }
-
-            _logger.Log("Scanner", $"Scanning root directory: {rootDir}");
-
+            var scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            int warningsBefore = Warnings.Count;
+            var counts = new Counts();
+            var watch = Stopwatch.StartNew();
+            var candidates = new List<(DirectoryInfo Directory, FileInfo File)>();
             try
             {
-                // Scan one level deep: each subdirectory is potentially a game
-                var subdirs = Directory.GetDirectories(rootDir);
-                _logger.Log("Scanner", $"Found {subdirs.Length} subdirectories in {rootDir}");
-
-                foreach (var gameDir in subdirs)
+                foreach (var directory in new DirectoryInfo(scope).EnumerateDirectories())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var game = ScanGameDirectory(gameDir, seenPaths);
-                    if (game != null)
+                    if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                    var started = watch.ElapsedMilliseconds;
+                    try
                     {
-                        games.Add(game);
-                        _logger.Log("Scanner", $"✓ Detected: '{game.Title}' → {game.ExePath}");
+                        var best = FindExecutable(directory, 4, counts, cancellationToken);
+                        if (best != null) candidates.Add((directory, best));
                     }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                    {
+                        Warn($"Cannot scan {directory.FullName}: {ex.Message}");
+                    }
+                    var elapsed = watch.ElapsedMilliseconds - started;
+                    if (elapsed >= 250) _logger.Log("Scanner", $"Traversal {elapsed}ms for {directory.FullName}");
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
-                _logger.LogError("Scanner", $"Error scanning {rootDir}", ex);
+                Warn($"Cannot scan {scope}: {ex.Message}");
             }
-        }
 
-        _logger.Log("Scanner", $"Custom folder scan complete. Found {games.Count} games total.");
-        return Task.FromResult<IReadOnlyList<DetectedGame>>(games);
+            var traversal = watch.ElapsedMilliseconds;
+            var results = new (DetectedGame? Game, string? Warning)[candidates.Count];
+            // Only read metadata for the winning executable. Keep cold reads bounded and merge in order.
+            await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancellationToken }, (i, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                var (directory, best) = candidates[i];
+                var started = watch.ElapsedMilliseconds;
+                try
+                {
+                    string? ReadMetadata() => ExecutableMetadataReader.GetGameTitle(best.FullName);
+                    var exeTitle = Cache == null ? ReadMetadata() : Cache.Read(best, ReadMetadata);
+                    var folderTitle = TitleSanitizer.Sanitize(directory.Name);
+                    var title = SelectBestGameTitle(folderTitle, exeTitle, directory.Name, best.FullName, out _);
+                    if (string.IsNullOrWhiteSpace(title))
+                        results[i].Warning = $"Cannot identify {directory.FullName}";
+                    else
+                        results[i].Game = new DetectedGame
+                        {
+                            Title = title, SourceTitle = title, SourceScope = scope, SourceId = directory.FullName,
+                            Platform = PlatformId, IsOwned = true, IsInstalled = true,
+                            ExePath = best.FullName, StartDir = best.DirectoryName
+                        };
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+                {
+                    results[i].Warning = $"Cannot read {best.FullName}: {ex.Message}";
+                }
+                var elapsed = watch.ElapsedMilliseconds - started;
+                if (elapsed >= 250) _logger.Log("Scanner", $"Metadata {elapsed}ms for {best.FullName}");
+                return ValueTask.CompletedTask;
+            });
+            foreach (var (game, warning) in results)
+            {
+                if (game != null) games.Add(game);
+                if (warning != null) Warn(warning);
+            }
+            if (Warnings.Count == warningsBefore) CompletedRoots.Add(scope);
+            else IncompleteRoots.Add(scope);
+            _logger.Log("Scanner", $"{scope} | {counts.Directories} directories, {counts.Files} files, " +
+                $"{counts.Executables} executables, traversal {traversal}ms, metadata {watch.ElapsedMilliseconds - traversal}ms, " +
+                $"{results.Count(r => r.Game != null)} games, {Warnings.Count - warningsBefore} warnings.");
+        }
+        return games;
     }
 
-    /// <summary>
-    /// Scans a single game directory for the best executable candidate
-    /// and extracts a title from metadata or folder name.
-    /// </summary>
-    private DetectedGame? ScanGameDirectory(string gameDir, HashSet<string> seenPaths)
+    private static readonly HashSet<string> SkipSubdirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        try
+        "StreamingAssets", "Saved", "Intermediate",
+        "ShaderCache", "DerivedDataCache", ".git", ".vs",
+    };
+
+    private static bool ShouldSkipSubdirectory(string dirName)
+    {
+        if (dirName.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return SkipSubdirectoryNames.Contains(dirName);
+    }
+
+    // DirectoryInfo supplies file sizes from the enumeration. Avoid a second stat, a full list
+    // and a sort for every directory. Ordinal tie-breaking keeps repeated scans deterministic.
+    private static FileInfo? FindExecutable(DirectoryInfo directory, int depth, Counts counts, CancellationToken token)
+    {
+        FileInfo? best = null;
+        counts.Directories++;
+        var entries = new FileSystemEnumerable<FileSystemInfo>(directory.FullName,
+            (ref FileSystemEntry entry) => entry.ToFileSystemInfo(),
+            new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint })
         {
-            var folderName = Path.GetFileName(gameDir);
-
-            // Find all .exe files up to 4 levels deep to catch Binaries\Win64 or GameName\bin\win7 patterns
-            var exeFiles = GetExecutables(gameDir, maxDepth: 4);
-            _logger.Log("Scanner", $"  [{folderName}] Found {exeFiles.Count} .exe files");
-
-            // Filter out blacklisted executables
-            var candidates = exeFiles
-                .Where(e => !IsBlacklistedExecutable(Path.GetFileName(e)))
-                .Where(e => !seenPaths.Contains(e))
-                .ToList();
-
-            if (candidates.Count == 0)
+            ShouldIncludePredicate = (ref FileSystemEntry entry) =>
             {
-                _logger.Log("Scanner", $"  [{folderName}] No candidates after blacklist filter (all {exeFiles.Count} filtered out)");
-                return null;
+                token.ThrowIfCancellationRequested();
+                if (entry.IsDirectory) return depth > 0;
+                counts.Files++;
+                if (!entry.FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+                counts.Executables++;
+                return true;
             }
-
-            _logger.Log("Scanner", $"  [{folderName}] {candidates.Count} candidates after blacklist filter");
-
-            // Pick the best candidate: prefer the largest exe (usually the game)
-            var bestExe = candidates
-                .OrderByDescending(e => new FileInfo(e).Length)
-                .First();
-
-            var bestSize = new FileInfo(bestExe).Length;
-            _logger.Log("Scanner", $"  [{folderName}] Best candidate: {Path.GetFileName(bestExe)} ({bestSize:N0} bytes)");
-
-            seenPaths.Add(bestExe);
-
-            // Extract title: try metadata first, then folder name
-            var title = ExecutableMetadataReader.GetGameTitle(bestExe);
-            if (!string.IsNullOrWhiteSpace(title))
+        };
+        foreach (var entry in entries)
+        {
+            FileInfo? candidate = entry switch
             {
-                _logger.Log("Scanner", $"  [{folderName}] Title from exe metadata: '{title}'");
-            }
-            else
-            {
-                title = TitleSanitizer.Sanitize(folderName ?? Path.GetFileNameWithoutExtension(bestExe));
-                _logger.Log("Scanner", $"  [{folderName}] Title from folder name: '{folderName}' → sanitized: '{title}'");
-            }
-
-            if (string.IsNullOrWhiteSpace(title))
-            {
-                _logger.Log("Scanner", $"  [{folderName}] Empty title after sanitization, skipping");
-                return null;
-            }
-
-            return new DetectedGame
-            {
-                Title = title,
-                Platform = PlatformId,
-                IsOwned = true,
-                IsInstalled = true,
-                ExePath = bestExe,
-                StartDir = Path.GetDirectoryName(bestExe),
+                DirectoryInfo child when !ShouldSkipSubdirectory(child.Name) =>
+                    FindExecutable(child, depth - 1, counts, token),
+                FileInfo file when !IsBlacklistedExecutable(file.Name) => file,
+                _ => null
             };
+            if (candidate == null) continue;
+            if (best == null || candidate.Length > best.Length ||
+                (candidate.Length == best.Length && string.CompareOrdinal(candidate.FullName, best.FullName) < 0))
+                best = candidate;
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            _logger.LogError("Scanner", $"Skipping {gameDir}", ex);
-            return null;
-        }
-    }
-
-    private List<string> GetExecutables(string directory, int maxDepth, int currentDepth = 0)
-    {
-        var result = new List<string>();
-        if (currentDepth > maxDepth)
-            return result;
-
-        try
-        {
-            result.AddRange(Directory.GetFiles(directory, "*.exe", SearchOption.TopDirectoryOnly));
-
-            foreach (var subDir in Directory.GetDirectories(directory))
-            {
-                result.AddRange(GetExecutables(subDir, maxDepth, currentDepth + 1));
-            }
-        }
-        catch (UnauthorizedAccessException) { }
-        catch (IOException) { }
-
-        return result;
+        return best;
     }
 
     /// <summary>
@@ -214,5 +224,128 @@ public class CustomFolderScanner : IGameDetector
 
         var lower = fileName.ToLowerInvariant();
         return BlacklistedPatterns.Any(p => lower.Contains(p));
+    }
+
+    /// <summary>
+    /// Intelligently chooses between the sanitized folder name and the executable metadata.
+    /// Prefers the folder name when it contains specific edition/installment subtitles
+    /// that generic executable metadata (e.g. Call of Duty HQ "Call of Duty") omits.
+    /// Prefers executable metadata when the folder name is an acronym, raw identifier,
+    /// or generic directory name.
+    /// </summary>
+    public static string SelectBestGameTitle(
+        string? folderTitle,
+        string? exeTitle,
+        string? folderName,
+        string bestExe,
+        out string logReason)
+    {
+        if (string.IsNullOrWhiteSpace(exeTitle))
+        {
+            logReason = $"Title from folder name: '{folderName}' → sanitized: '{folderTitle}'";
+            return folderTitle ?? Path.GetFileNameWithoutExtension(bestExe);
+        }
+
+        if (string.IsNullOrWhiteSpace(folderTitle))
+        {
+            logReason = $"Title from exe metadata: '{exeTitle}'";
+            return exeTitle;
+        }
+
+        // Check if exeTitle is a known umbrella/launcher name (e.g. "Call of Duty", "Battlefield")
+        if (IsUmbrellaOrLauncherTitle(exeTitle))
+        {
+            if (!IsUmbrellaOrLauncherTitle(folderTitle))
+            {
+                logReason = $"Title chosen from folder name: '{folderTitle}' (exe metadata '{exeTitle}' is a generic franchise/launcher umbrella)";
+                return folderTitle;
+            }
+        }
+
+        var normFolder = NormalizeForComparison(folderTitle);
+        var normExe = NormalizeForComparison(exeTitle);
+
+        if (normFolder.Equals(normExe, StringComparison.OrdinalIgnoreCase))
+        {
+            logReason = $"Title from exe metadata: '{exeTitle}'";
+            return exeTitle;
+        }
+
+        // Folder title is a superset of exe title (e.g. "Call of Duty Modern Warfare 4" vs "Call of Duty",
+        // or "The Blood of Dawnwalker" vs "Dawnwalker")
+        if (normFolder.Contains(normExe, StringComparison.OrdinalIgnoreCase) && normFolder.Length > normExe.Length)
+        {
+            logReason = $"Title chosen from folder name: '{folderTitle}' (more specific than exe metadata '{exeTitle}')";
+            return folderTitle;
+        }
+
+        // Check if folder name is an acronym or raw id (e.g. CP2077, TW3, 1091500)
+        if (IsAcronymOrRawIdentifier(folderTitle))
+        {
+            logReason = $"Title from exe metadata: '{exeTitle}' (folder name '{folderTitle}' is abbreviated/generic)";
+            return exeTitle;
+        }
+
+        // Default: prefer exe metadata as it's official metadata embedded in the binary
+        logReason = $"Title from exe metadata: '{exeTitle}'";
+        return exeTitle;
+    }
+
+    private static bool IsUmbrellaOrLauncherTitle(string title)
+    {
+        var umbrellas = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Call of Duty",
+            "Call of Duty HQ",
+            "Battlefield",
+            "Halo",
+            "Launcher",
+            "Game",
+            "Application",
+        };
+        return umbrellas.Contains(title.Trim());
+    }
+
+    private static string NormalizeForComparison(string input)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return string.Empty;
+
+        var sb = new StringBuilder();
+        foreach (var ch in input)
+        {
+            if (char.IsLetterOrDigit(ch))
+                sb.Append(char.ToLowerInvariant(ch));
+        }
+        return sb.ToString();
+    }
+
+    private static bool IsAcronymOrRawIdentifier(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return true;
+
+        var trimmed = title.Trim();
+
+        // Numeric string like Steam AppId (e.g. "1091500")
+        if (trimmed.All(char.IsDigit))
+            return true;
+
+        var genericFolderNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Game", "Games", "Release", "Binaries", "Win64", "Win32", "bin",
+            "Standalone", "Installed", "Default", "Crack",
+        };
+        if (genericFolderNames.Contains(trimmed))
+            return true;
+
+        // Short token without spaces (length <= 6) with digits or all uppercase
+        if (!trimmed.Contains(' ') && trimmed.Length <= 6)
+        {
+            if (trimmed.All(c => char.IsUpper(c) || char.IsDigit(c)) && (trimmed.Any(char.IsDigit) || trimmed.Length <= 5))
+                return true; // e.g. CP2077, TW3, GTAV, COD
+        }
+
+        return false;
     }
 }

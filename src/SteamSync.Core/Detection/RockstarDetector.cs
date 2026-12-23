@@ -9,7 +9,7 @@ namespace SteamSync.Core.Detection;
 /// Detects Rockstar Games Launcher games strictly offline using Windows registry entries (for installed games),
 /// local launcher manifests, build collections, profile data, and local launcher logs (for all owned games).
 /// </summary>
-public class RockstarDetector : IGameDetector
+public class RockstarDetector : DetectorStatus, IGameDetector
 {
     public string Name => "Rockstar Games";
     public string PlatformId => "Rockstar";
@@ -79,6 +79,7 @@ public class RockstarDetector : IGameDetector
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
+        StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan Windows Registry for installed games
@@ -129,7 +130,7 @@ public class RockstarDetector : IGameDetector
                         try
                         {
                             using var gameKey = uninstallKey.OpenSubKey(subKeyName);
-                            if (gameKey == null) continue;
+                            if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                             var displayName = gameKey.GetValue("DisplayName") as string;
                             var publisher = gameKey.GetValue("Publisher") as string;
@@ -183,7 +184,7 @@ public class RockstarDetector : IGameDetector
                             var title = TitleSanitizer.Sanitize(displayName);
                             if (string.IsNullOrWhiteSpace(title) || IgnoredNames.Contains(title.Trim())) continue;
 
-                            bool isInstalled = !string.IsNullOrWhiteSpace(installLocation) && Directory.Exists(installLocation);
+                            bool isInstalled = CheckInstall(installLocation);
                             string? preferredExe = (titleId != null && KnownRockstarGames.TryGetValue(titleId, out var info)) ? info.Executable : null;
                             string? exePath = null;
 
@@ -211,13 +212,13 @@ public class RockstarDetector : IGameDetector
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
-                            System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error reading uninstall key {subKeyName}: {ex.Message}");
+                            Warn($"Error reading uninstall key {subKeyName}: {ex.Message}");
                         }
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error accessing {uninstallPath}: {ex.Message}");
+                    Warn($"Error accessing {uninstallPath}: {ex.Message}");
                 }
             }
         }
@@ -239,6 +240,7 @@ public class RockstarDetector : IGameDetector
                 {
                     using var key = regRoot.OpenSubKey(rockstarRegPath);
                     if (key == null) continue;
+                    InventoryRead = true;
 
                     foreach (var subKeyName in key.GetSubKeyNames())
                     {
@@ -248,14 +250,14 @@ public class RockstarDetector : IGameDetector
                         try
                         {
                             using var gameKey = key.OpenSubKey(subKeyName);
-                            if (gameKey == null) continue;
+                            if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                             var installFolder = (gameKey.GetValue("InstallFolder") as string)
                                                 ?? (gameKey.GetValue("InstallLocation") as string)
                                                 ?? (gameKey.GetValue("InstallDir") as string)
                                                 ?? (gameKey.GetValue("Path") as string);
 
-                            if (string.IsNullOrWhiteSpace(installFolder) || !Directory.Exists(installFolder))
+                            if (!CheckInstall(installFolder))
                                 continue;
 
                             var title = TitleSanitizer.Sanitize(subKeyName);
@@ -271,13 +273,13 @@ public class RockstarDetector : IGameDetector
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {
-                            System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error reading {subKeyName}: {ex.Message}");
+                            Warn($"Error reading {subKeyName}: {ex.Message}");
                         }
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error reading {rockstarRegPath}: {ex.Message}");
+                    Warn($"Error reading {rockstarRegPath}: {ex.Message}");
                 }
             }
         }
@@ -310,7 +312,7 @@ public class RockstarDetector : IGameDetector
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error scanning local XML manifests: {ex.Message}");
+            Warn($"Error scanning local XML manifests: {ex.Message}");
         }
     }
 
@@ -320,7 +322,6 @@ public class RockstarDetector : IGameDetector
 
         if (Directory.Exists(DocumentsLauncherPath))
         {
-            logFiles.AddRange(Directory.GetFiles(DocumentsLauncherPath, "launcher*.log", SearchOption.TopDirectoryOnly));
             logFiles.AddRange(Directory.GetFiles(DocumentsLauncherPath, "*.log", SearchOption.TopDirectoryOnly));
         }
 
@@ -404,7 +405,7 @@ public class RockstarDetector : IGameDetector
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error reading log {logPath}: {ex.Message}");
+                Warn($"Error reading log {logPath}: {ex.Message}");
             }
         }
     }
@@ -420,7 +421,7 @@ public class RockstarDetector : IGameDetector
             {
                 profileDirs.AddRange(Directory.GetDirectories(profilesBase));
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Warn(ex.Message); }
         }
 
         var datFiles = new List<string>();
@@ -453,8 +454,7 @@ public class RockstarDetector : IGameDetector
                     if (gamesMap.ContainsKey(kvp.Key)) continue;
 
                     // Check if the title ID or exact game title appears as a string token in the binary dat file
-                    if (text.Contains(kvp.Key, StringComparison.OrdinalIgnoreCase) ||
-                        text.Contains(kvp.Value.Title, StringComparison.OrdinalIgnoreCase))
+                    if (Regex.IsMatch(text, $@"(?<!\w)({Regex.Escape(kvp.Key)}|{Regex.Escape(kvp.Value.Title)})(?!\w)", RegexOptions.IgnoreCase))
                     {
                         AddOwnedGameByTitleId(gamesMap, kvp.Key);
                     }
@@ -462,7 +462,7 @@ public class RockstarDetector : IGameDetector
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[RockstarDetector] Error reading dat file {datFile}: {ex.Message}");
+                Warn($"Error reading dat file {datFile}: {ex.Message}");
             }
         }
     }
@@ -503,9 +503,7 @@ public class RockstarDetector : IGameDetector
         if (string.IsNullOrWhiteSpace(title) || IgnoredNames.Contains(title.Trim()) || IgnoredNames.Contains(key.Trim()))
             return;
 
-        // Try finding by primary key or title
-        if (gamesMap.TryGetValue(key, out var existing) ||
-            gamesMap.Values.FirstOrDefault(g => string.Equals(g.Title, title, StringComparison.OrdinalIgnoreCase)) is { } existingByTitle && (existing = existingByTitle) != null)
+        if (gamesMap.TryGetValue(key, out var existing))
         {
             if (isInstalled)
             {
@@ -526,7 +524,7 @@ public class RockstarDetector : IGameDetector
             ExePath = exePath,
             StartDir = installDir,
             IsVR = isVR,
-            LaunchArguments = key,
+            SourceId = key,
         };
 
         gamesMap[key] = detected;
@@ -594,7 +592,7 @@ public class RockstarDetector : IGameDetector
     /// Finds the game executable in an install directory.
     /// Prefers the known executable name if provided, otherwise scans for non-blacklisted executables.
     /// </summary>
-    private static string? FindMainExecutable(string directory, string? preferredExe = null)
+    private string? FindMainExecutable(string directory, string? preferredExe = null)
     {
         try
         {
@@ -611,8 +609,9 @@ public class RockstarDetector : IGameDetector
                 .OrderByDescending(e => new FileInfo(e).Length)
                 .FirstOrDefault();
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            Warn($"Cannot inspect {directory}: {ex.Message}");
             return null;
         }
     }

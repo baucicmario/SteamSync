@@ -1,12 +1,11 @@
 using SteamSync.Core.Logging;
 using SteamSync.Core.Models;
-using SteamSync.Core.Steam;
 
 namespace SteamSync.Core.Detection;
 
 /// <summary>
 /// Orchestrates all game detectors and merges results into a unified list.
-/// Handles deduplication across sources and assigns Steam AppIDs.
+/// Remote enrichment and shortcut identity are handled after local discovery.
 /// </summary>
 public class GameDetectionService
 {
@@ -14,7 +13,12 @@ public class GameDetectionService
     private readonly SyncLogger _logger;
 
     /// <summary>Whether to include uninstalled games in detection results.</summary>
-    public bool IncludeUninstalledGames { get; set; } = true;
+    public bool IncludeUninstalledGames { get; set; }
+    public string? CachePath { get; set; }
+    public bool FullRescan { get; set; }
+    public int CacheHits { get; private set; }
+    public IReadOnlyCollection<string> CompletedSources { get; private set; } = [];
+    public IReadOnlyCollection<string> IncompleteSources { get; private set; } = [];
 
     public GameDetectionService(SyncLogger? logger = null)
     {
@@ -36,7 +40,6 @@ public class GameDetectionService
     {
         _detectors.Clear();
         IncludeUninstalledGames = settings.IncludeUninstalledGames;
-        _logger.Log("Debug", $"ConfigureDefaults called. DetectGog is: {settings.DetectGog}, IncludeUninstalled: {IncludeUninstalledGames}");
 
         if (settings.DetectEpic)
             _detectors.Add(new EpicGamesDetector(settings.IncludeUninstalledGames));
@@ -59,8 +62,8 @@ public class GameDetectionService
         if (settings.DetectXbox)
             _detectors.Add(new XboxDetector());
 
-        if (settings.CustomScanDirectories.Count > 0)
-            _detectors.Add(new CustomFolderScanner(settings.CustomScanDirectories, _logger));
+        foreach (var root in settings.CustomScanDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
+            _detectors.Add(new CustomFolderScanner([root], _logger));
 
         _logger.Log("Detection", $"Configured {_detectors.Count} detector(s): {string.Join(", ", _detectors.Select(d => d.Name))}");
     }
@@ -73,130 +76,75 @@ public class GameDetectionService
         IProgress<(string detectorName, int gamesFound)>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var allGames = new List<DetectedGame>();
-        _logger.Log("Detection", $"Starting detection with {_detectors.Count} detector(s)...");
-
+        cancellationToken.ThrowIfCancellationRequested();
+        CompletedSources = [];
+        IncompleteSources = [];
+        CacheHits = 0;
+        var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var incomplete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var byProduct = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
+        var cache = CachePath == null ? null : new DiscoveryCache(CachePath, FullRescan, _logger);
         foreach (var detector in _detectors)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
+            var scope = detector.PlatformId;
             try
             {
-                _logger.Log("Detection", $"Running detector: {detector.Name}...");
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-
-                var games = await detector.DetectGamesAsync(cancellationToken);
-                sw.Stop();
-
-                allGames.AddRange(games);
-                _logger.Log("Detection", $"{detector.Name} found {games.Count} game(s) in {sw.ElapsedMilliseconds}ms");
+                if (detector is DetectorStatus status) status.Cache = cache;
+                int hits = cache?.Hits ?? 0, misses = cache?.Misses ?? 0;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var games = await detector.DetectGamesAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var game in games)
+                {
+                    if (!IncludeUninstalledGames && !game.IsInstalled) continue;
+                    game.SourcePlatform = game.Platform;
+                    if (string.IsNullOrWhiteSpace(game.SourceScope)) game.SourceScope = scope;
+                    if (string.IsNullOrWhiteSpace(game.SourceTitle)) game.SourceTitle = game.Title;
+                    if (string.IsNullOrWhiteSpace(game.SourceId))
+                    {
+                        // Third-party detectors may supply only a launch target. Never merge by title alone.
+                        game.SourceId = !string.IsNullOrWhiteSpace(game.ExePath)
+                            ? $"{game.ExePath}|{game.LaunchArguments}"
+                            : $"unresolved:{game.Title}|{game.LaunchArguments}";
+                    }
+                    LauncherActions.Configure(game);
+                    var key = $"{game.Platform}\0{game.SourceId}";
+                    if (!byProduct.TryGetValue(key, out var previous) || (!previous.IsInstalled && game.IsInstalled))
+                        byProduct[key] = game;
+                }
+                if (detector is DetectorStatus observed)
+                {
+                    foreach (var notice in observed.Notices.Take(10)) _logger.Log(detector.Name, notice);
+                    foreach (var warning in observed.Warnings.Take(10)) _logger.LogError(detector.Name, warning);
+                    if (observed.Warnings.Count > 10)
+                        _logger.LogError(detector.Name, $"{observed.Warnings.Count - 10} more warnings");
+                    if (detector is CustomFolderScanner custom)
+                    {
+                        completed.UnionWith(custom.CompletedRoots);
+                        incomplete.UnionWith(custom.IncompleteRoots);
+                    }
+                    else if (observed.CanReconcile) completed.Add(scope);
+                    else incomplete.Add(scope);
+                }
+                else incomplete.Add(scope);
+                _logger.Log("Detection", $"{detector.Name} found {games.Count} game(s) in {timer.ElapsedMilliseconds}ms. Metadata hits {(cache?.Hits ?? 0) - hits}, misses {(cache?.Misses ?? 0) - misses}.");
                 progress?.Report((detector.Name, games.Count));
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
+                incomplete.Add(scope);
                 _logger.LogError("Detection", $"{detector.Name} failed", ex);
                 progress?.Report((detector.Name, 0));
             }
         }
-
-        if (!IncludeUninstalledGames)
-        {
-            allGames = allGames.Where(g => g.IsInstalled).ToList();
-        }
-
-        // Deduplicate by title (case-insensitive)
-        var deduplicatedGroups = allGames
-            .GroupBy(g => g.Title, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var deduplicated = new List<DetectedGame>();
-
-        // Load existing Steam shortcuts to match AppIDs or VR status if already configured
-        var existingShortcutsByTitle = new Dictionary<string, SteamShortcut>(StringComparer.OrdinalIgnoreCase);
-        var existingShortcutsByExe = new Dictionary<string, SteamShortcut>(StringComparer.OrdinalIgnoreCase);
-
-        try
-        {
-            var userIds = SteamPathResolver.GetUserIds();
-            foreach (var userId in userIds)
-            {
-                var vdfPath = SteamPathResolver.GetShortcutsVdfPath(userId);
-                if (vdfPath != null && File.Exists(vdfPath))
-                {
-                    var shortcuts = ShortcutsVdfParser.Parse(vdfPath);
-                    foreach (var sc in shortcuts)
-                    {
-                        if (!string.IsNullOrWhiteSpace(sc.AppName))
-                            existingShortcutsByTitle[sc.AppName] = sc;
-                        if (!string.IsNullOrWhiteSpace(sc.Exe))
-                            existingShortcutsByExe[sc.Exe.Trim('"')] = sc;
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.Log("Detection", $"Could not read existing Steam shortcuts: {ex.Message}");
-        }
-
-        int processedCount = 0;
-        foreach (var group in deduplicatedGroups)
-        {
-            processedCount++;
-            
-            // Prefer the version with the most information
-            var best = group
-                .OrderByDescending(g => g.IsInstalled ? 1 : 0)
-                .ThenByDescending(g => g.ExePath != null ? 1 : 0)
-                .First();
-
-            // Merge IsOwned across all sources
-            best.IsOwned = group.Any(g => g.IsOwned);
-            best.IsInstalled = group.Any(g => g.IsInstalled);
-
-            // Calculate SteamAppId
-            if (!string.IsNullOrWhiteSpace(best.ExePath))
-            {
-                best.SteamAppId = Steam.AppIdGenerator.GenerateShortcutAppId(best.ExePath, best.Title);
-            }
-            else if (existingShortcutsByTitle.TryGetValue(best.Title, out var scByTitle))
-            {
-                best.SteamAppId = scByTitle.AppId;
-            }
-
-            // Match with existing shortcut if present
-            if (existingShortcutsByTitle.TryGetValue(best.Title, out var match) ||
-                (!string.IsNullOrWhiteSpace(best.ExePath) && existingShortcutsByExe.TryGetValue(best.ExePath, out match)))
-            {
-                if (match.OpenVr == 1)
-                    best.IsVR = true;
-            }
-
-            // Detect VR if not already flagged
-            if (!best.IsVR)
-            {
-                best.IsVR = await Utilities.VrDetectionUtility.IsVrGameAsync(best, _logger);
-            }
-
-            // Check if artwork is cached on disk in Steam's grid directory
-            best.ArtworkCached = Artwork.ArtworkManager.IsArtworkCached(best.SteamAppId);
-
-            deduplicated.Add(best);
-
-            // Report progress every few games or on the last game
-            if (processedCount % 5 == 0 || processedCount == deduplicatedGroups.Count)
-            {
-                progress?.Report(($"Metadata (VR/Artwork) [{processedCount}/{deduplicatedGroups.Count}]", processedCount));
-            }
-        }
-
-        deduplicated = deduplicated.OrderBy(g => g.Title).ToList();
-
-        _logger.Log("Detection", $"Detection complete: {allGames.Count} raw → {deduplicated.Count} deduplicated games.");
-        return deduplicated;
+        cancellationToken.ThrowIfCancellationRequested();
+        cache?.Save();
+        CacheHits = cache?.Hits ?? 0;
+        completed.ExceptWith(incomplete);
+        CompletedSources = completed;
+        IncompleteSources = incomplete;
+        _logger.Log("Detection", $"{byProduct.Count} local games, {CacheHits} unchanged metadata files reused.");
+        return byProduct.Values.OrderBy(g => g.Title).ToList();
     }
 }

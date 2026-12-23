@@ -9,7 +9,7 @@ namespace SteamSync.Core.Detection;
 /// Epic stores .item manifest files in: C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\
 /// Epic stores catalog cache in: C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin
 /// </summary>
-public class EpicGamesDetector : IGameDetector
+public class EpicGamesDetector : DetectorStatus, IGameDetector
 {
     public string Name => "Epic Games";
     public string PlatformId => "Epic";
@@ -46,99 +46,70 @@ public class EpicGamesDetector : IGameDetector
 
     private readonly bool _includeUninstalled;
 
-    public EpicGamesDetector(bool includeUninstalled = true)
+    private readonly string _manifestsPath;
+    private readonly string _catalogPath;
+
+    public EpicGamesDetector(bool includeUninstalled = true, string? dataPath = null)
     {
         _includeUninstalled = includeUninstalled;
+        _manifestsPath = dataPath == null ? ManifestsPath : Path.Combine(dataPath, "Manifests");
+        _catalogPath = dataPath == null ? CatalogCachePath : Path.Combine(dataPath, "Catalog", "catcache.bin");
     }
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
+        StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan for installed games using manifests
         try
         {
-            if (Directory.Exists(ManifestsPath))
+            if (Directory.Exists(_manifestsPath))
             {
-                foreach (var file in Directory.GetFiles(ManifestsPath, "*.item"))
+                foreach (var file in new DirectoryInfo(_manifestsPath).EnumerateFiles("*.item"))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-
                     try
                     {
-                        var json = await File.ReadAllTextAsync(file, cancellationToken);
-                        using var doc = JsonDocument.Parse(json);
-                        var root = doc.RootElement;
-
-                        var catalogItemId = root.TryGetProperty("CatalogItemId", out var cid) ? cid.GetString() : null;
-                        var displayName = root.TryGetProperty("DisplayName", out var dn) ? dn.GetString() : null;
-                        var installLocation = root.TryGetProperty("InstallLocation", out var il) ? il.GetString() : null;
-                        var launchExe = root.TryGetProperty("LaunchExecutable", out var le) ? le.GetString() : null;
-
-                        if (string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(installLocation))
-                            continue;
-
-                        // Filter installed DLCs / plugins / non-games
-                        if (root.TryGetProperty("AppCategories", out var acProp) && acProp.ValueKind == JsonValueKind.Array)
+                        var manifest = Cache == null ? ReadManifest(file) : Cache.Read(file, () => ReadManifest(file));
+                        if (manifest == null) continue;
+                        if (!CheckInstall(manifest.Directory) || !File.Exists(manifest.Executable))
                         {
-                            var appCategories = acProp.EnumerateArray()
-                                .Select(c => c.GetString())
-                                .Where(c => !string.IsNullOrEmpty(c))
-                                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-                            if (appCategories.Contains("addons") && !appCategories.Contains("addons/launchable"))
-                                continue;
-
-                            if (appCategories.Any(a => a != null && (a == "plugins" || a == "plugins/engine" || a.StartsWith("plugins/"))))
-                                continue;
+                            Warn($"Cannot verify installed executable in {file.Name}");
+                            continue;
                         }
-
-                        if (root.TryGetProperty("TechnicalType", out var ttProp) && ttProp.GetString()?.Contains("plugins/engine", StringComparison.OrdinalIgnoreCase) == true)
-                            continue;
-
-                        if (root.TryGetProperty("CompatibleApps", out var caProp) && caProp.ValueKind == JsonValueKind.Array)
+                        var game = new DetectedGame
                         {
-                            if (caProp.EnumerateArray().Any(a => a.GetString()?.StartsWith("UE_", StringComparison.OrdinalIgnoreCase) == true))
-                                continue;
-                        }
-
-                        if (IsExcludedTitle(displayName))
-                            continue;
-
-                        var exePath = !string.IsNullOrWhiteSpace(launchExe)
-                            ? Path.Combine(installLocation, launchExe)
-                            : null;
-
-                        var gameId = !string.IsNullOrWhiteSpace(catalogItemId) ? catalogItemId : Guid.NewGuid().ToString();
-
-                        gamesMap[gameId] = new DetectedGame
-                        {
-                            Title = displayName,
+                            Title = manifest.Title,
+                            SourceId = manifest.Id,
                             Platform = PlatformId,
                             IsOwned = true,
                             IsInstalled = true,
-                            ExePath = exePath,
-                            StartDir = installLocation,
+                            ExePath = manifest.Executable,
+                            StartDir = manifest.Directory
                         };
+                        SetInstaller(game, manifest.Namespace, manifest.Artifact, null);
+                        gamesMap[manifest.Id] = game;
                     }
-                    catch (JsonException)
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        // Corrupt manifest, skip
+                        Warn($"Cannot read {file.Name}: {ex.Message}");
                     }
                 }
+                InventoryRead = true;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[EpicGamesDetector] Error reading manifests: {ex.Message}");
+            Warn($"Error reading manifests: {ex.Message}");
         }
 
         // 2. Scan catalog cache for all owned games
-        if (_includeUninstalled && File.Exists(CatalogCachePath))
+        if (_includeUninstalled && File.Exists(_catalogPath))
         {
             try
             {
-                var base64 = await File.ReadAllTextAsync(CatalogCachePath, cancellationToken);
+                var base64 = await File.ReadAllTextAsync(_catalogPath, cancellationToken);
                 var bytes = Convert.FromBase64String(base64);
                 var json = System.Text.Encoding.UTF8.GetString(bytes);
 
@@ -227,32 +198,84 @@ public class EpicGamesDetector : IGameDetector
                             }
                         }
 
-                        if (string.IsNullOrWhiteSpace(storeSlug) && !string.IsNullOrWhiteSpace(title))
-                        {
-                            var sanitized = Utilities.TitleSanitizer.Sanitize(title);
-                            storeSlug = System.Text.RegularExpressions.Regex.Replace(sanitized.ToLowerInvariant(), @"[^a-z0-9]+", "-").Trim('-');
-                        }
-
-                        gamesMap[id] = new DetectedGame
+                        var game = new DetectedGame
                         {
                             Title = title,
+                            SourceId = id,
                             Platform = PlatformId,
-                            IsOwned = true,
-                            IsInstalled = false,
-                            ExePath = null,
-                            StartDir = null,
-                            LaunchArguments = storeSlug
+                            IsOwned = true
                         };
+                        // Multiple artifacts can denote editions or different platforms. Do not guess.
+                        string? artifact = null;
+                        if (item.TryGetProperty("releaseInfo", out var releases) && releases.ValueKind == JsonValueKind.Array)
+                        {
+                            var names = releases.EnumerateArray()
+                                .Where(r => r.TryGetProperty("appId", out _) &&
+                                    (!r.TryGetProperty("platform", out var platforms) ||
+                                     platforms.EnumerateArray().Any(p => p.GetString() == "Windows")))
+                                .Select(r => r.GetProperty("appId").GetString()).Distinct().ToList();
+                            if (names.Count == 1) artifact = names[0];
+                        }
+                        SetInstaller(game, ns, artifact, storeSlug);
+                        gamesMap[id] = game;
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[EpicGamesDetector] Error reading catalog cache: {ex.Message}");
+                Warn($"Error reading catalog cache: {ex.Message}");
             }
         }
 
         return gamesMap.Values.ToList();
+    }
+
+    private sealed record Manifest(string Id, string Title, string Directory, string Executable,
+        string? Namespace, string? Artifact);
+
+    private static Manifest? ReadManifest(FileInfo file)
+    {
+        using var stream = file.OpenRead();
+        using var doc = JsonDocument.Parse(stream);
+        var root = doc.RootElement;
+        string? Field(string key) => root.TryGetProperty(key, out var value) ? value.GetString() : null;
+        var title = Field("DisplayName");
+        var directory = Field("InstallLocation");
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(directory))
+            throw new InvalidDataException("Missing title or installation path.");
+        if (IsExcludedTitle(title) ||
+            Field("TechnicalType")?.Contains("plugins/engine", StringComparison.OrdinalIgnoreCase) == true ||
+            (root.TryGetProperty("CompatibleApps", out var apps) && apps.ValueKind == JsonValueKind.Array &&
+             apps.EnumerateArray().Any(a => a.GetString()?.StartsWith("UE_", StringComparison.OrdinalIgnoreCase) == true)))
+            return null;
+        if (root.TryGetProperty("AppCategories", out var categories) && categories.ValueKind == JsonValueKind.Array)
+        {
+            var values = categories.EnumerateArray().Select(c => c.GetString()).OfType<string>()
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if ((values.Contains("addons") && !values.Contains("addons/launchable")) ||
+                values.Any(a => a.Equals("plugins", StringComparison.OrdinalIgnoreCase) ||
+                    a.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase))) return null;
+        }
+        var exe = Field("LaunchExecutable");
+        if (string.IsNullOrWhiteSpace(exe) || !Path.IsPathFullyQualified(directory) || Path.IsPathRooted(exe) ||
+            !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Missing or invalid launch path.");
+        var path = Path.GetFullPath(exe, directory);
+        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Launch path outside installation.");
+        if (root.TryGetProperty("bIsIncompleteInstall", out var incomplete) && incomplete.ValueKind == JsonValueKind.True)
+            throw new InvalidDataException("Installation incomplete. Confirm on a later scan.");
+        var id = Field("CatalogItemId");
+        return new Manifest(string.IsNullOrWhiteSpace(id) ? "path:" + directory : id, title, directory,
+            path, Field("CatalogNamespace"), Field("AppName"));
+    }
+
+    private static void SetInstaller(DetectedGame game, string? sandbox, string? artifact, string? slug)
+    {
+        if (LauncherActions.ValidId(sandbox) && LauncherActions.ValidId(game.SourceId) && LauncherActions.ValidId(artifact))
+            LauncherActions.SetProtocol(game, $"com.epicgames.launcher://apps/{sandbox}%3A{game.SourceId}%3A{artifact}?action=installer");
+        else if (LauncherActions.ValidId(slug))
+            LauncherActions.SetProtocol(game, $"com.epicgames.launcher://store/product/{slug}");
     }
 
     private static bool IsExcludedTitle(string title)

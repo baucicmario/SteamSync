@@ -14,7 +14,7 @@ namespace SteamSync.Core.Detection;
 /// SQLite cache (CachedData.db) user licenses, and local client logs/cache fragments.
 /// Supports detecting both installed games and uninstalled owned games.
 /// </summary>
-public class BattleNetDetector : IGameDetector
+public class BattleNetDetector : DetectorStatus, IGameDetector
 {
     public string Name => "Battle.net";
     public string PlatformId => "BattleNet";
@@ -306,6 +306,7 @@ public class BattleNetDetector : IGameDetector
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
+        StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan Windows Registry for installed & classic games
@@ -358,7 +359,7 @@ public class BattleNetDetector : IGameDetector
                     try
                     {
                         using var gameKey = key.OpenSubKey(subKeyName);
-                        if (gameKey == null) continue;
+                        if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                         var publisher = gameKey.GetValue("Publisher") as string;
                         var uninstallString = gameKey.GetValue("UninstallString") as string;
@@ -397,7 +398,7 @@ public class BattleNetDetector : IGameDetector
                         }
 
                         var title = ResolveTitle(productCode, displayName);
-                        var isInstalled = !string.IsNullOrWhiteSpace(installLocation) && Directory.Exists(installLocation);
+                        var isInstalled = CheckInstall(installLocation);
                         var exePath = isInstalled
                             ? (File.Exists(iconExe) ? iconExe : FindMainExecutable(installLocation!))
                             : null;
@@ -406,13 +407,13 @@ public class BattleNetDetector : IGameDetector
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading registry subkey {subKeyName}: {ex.Message}");
+                        Warn($"Error reading registry subkey {subKeyName}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading registry path {regPath}: {ex.Message}");
+                Warn($"Error reading registry path {regPath}: {ex.Message}");
             }
         }
 
@@ -441,7 +442,7 @@ public class BattleNetDetector : IGameDetector
                     try
                     {
                         using var gameKey = key.OpenSubKey(subKeyName);
-                        if (gameKey == null) continue;
+                        if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                         var installPath = (gameKey.GetValue("InstallPath") as string)
                                           ?? (gameKey.GetValue("Path") as string)
@@ -451,20 +452,20 @@ public class BattleNetDetector : IGameDetector
                         if (IgnoredComponents.Contains(title))
                             continue;
 
-                        var isInstalled = !string.IsNullOrWhiteSpace(installPath) && Directory.Exists(installPath);
+                        var isInstalled = CheckInstall(installPath);
                         var exePath = isInstalled ? FindMainExecutable(installPath!) : null;
 
                         AddOrUpdateGame(gamesMap, subKeyName, title, isInstalled, exePath, isInstalled ? installPath : null);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading Blizzard registry key {subKeyName}: {ex.Message}");
+                        Warn($"Error reading Blizzard registry key {subKeyName}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading Blizzard registry path {regPath}: {ex.Message}");
+                Warn($"Error reading Blizzard registry path {regPath}: {ex.Message}");
             }
         }
     }
@@ -481,6 +482,7 @@ public class BattleNetDetector : IGameDetector
             using var stream = new MemoryStream(bytes);
 
             var products = Serializer.Deserialize<BNetInstalledProductInfo[]>(stream);
+            InventoryRead = true;
             if (products == null || products.Length == 0)
                 return;
 
@@ -494,7 +496,7 @@ public class BattleNetDetector : IGameDetector
 
                 var title = ResolveTitle(code);
                 var installDir = p.Data?.Path;
-                var isInstalled = !string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir);
+                var isInstalled = CheckInstall(installDir);
                 var exePath = isInstalled ? FindMainExecutable(installDir!) : null;
 
                 AddOrUpdateGame(gamesMap, code, title, isInstalled, exePath, isInstalled ? installDir : null);
@@ -502,7 +504,7 @@ public class BattleNetDetector : IGameDetector
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading product.db: {ex.Message}");
+            Warn($"Error reading product.db: {ex.Message}");
         }
     }
 
@@ -514,7 +516,7 @@ public class BattleNetDetector : IGameDetector
 
             try
             {
-                var configFiles = Directory.GetFiles(dir, "*.config", SearchOption.AllDirectories);
+                var configFiles = Directory.EnumerateFiles(dir, "*.config", RecursiveFiles);
                 foreach (var configFile in configFiles)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -545,7 +547,7 @@ public class BattleNetDetector : IGameDetector
                                         installPath = pProp.GetString();
                                 }
 
-                                var isInstalled = !string.IsNullOrWhiteSpace(installPath) && Directory.Exists(installPath);
+                                var isInstalled = CheckInstall(installPath);
                                 var exePath = isInstalled ? FindMainExecutable(installPath!) : null;
 
                                 AddOrUpdateGame(gamesMap, productCode, title, isInstalled, exePath, isInstalled ? installPath : null);
@@ -564,19 +566,19 @@ public class BattleNetDetector : IGameDetector
                             }
                         }
                     }
-                    catch (JsonException)
+                    catch (JsonException ex)
                     {
-                        // Ignore malformed JSON configs
+                        Warn(ex.Message);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading config file {configFile}: {ex.Message}");
+                        Warn($"Error reading config file {configFile}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error scanning config dir {dir}: {ex.Message}");
+                Warn($"Error scanning config dir {dir}: {ex.Message}");
             }
         }
     }
@@ -599,7 +601,7 @@ public class BattleNetDetector : IGameDetector
                                       File.Exists(Path.Combine(subDir, ".patch.result"));
 
                 var mainExe = FindMainExecutable(subDir);
-                if (hasBnetMarkers || mainExe != null)
+                if (hasBnetMarkers && mainExe != null)
                 {
                     var title = ResolveTitle(dirName, dirName);
                     if (!IgnoredComponents.Contains(title))
@@ -611,7 +613,7 @@ public class BattleNetDetector : IGameDetector
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error scanning install dir {rootDirectory}: {ex.Message}");
+            Warn($"Error scanning install dir {rootDirectory}: {ex.Message}");
         }
     }
 
@@ -649,7 +651,7 @@ public class BattleNetDetector : IGameDetector
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading licenses from CachedData.db: {ex.Message}");
+                Warn($"Error reading licenses from CachedData.db: {ex.Message}");
             }
         }
 
@@ -687,13 +689,13 @@ public class BattleNetDetector : IGameDetector
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error reading licenses from log {logFile}: {ex.Message}");
+                        Warn($"Error reading licenses from log {logFile}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error scanning log dir {logDir}: {ex.Message}");
+                Warn($"Error scanning log dir {logDir}: {ex.Message}");
             }
         }
 
@@ -716,11 +718,11 @@ public class BattleNetDetector : IGameDetector
         }
 
         // 4. Scan Cache fragments to match license IDs to products
-        if (Directory.Exists(LocalCacheDirectory))
+        if (userLicenses.Count > 0 && Directory.Exists(LocalCacheDirectory))
         {
             try
             {
-                var cacheFiles = Directory.GetFiles(LocalCacheDirectory, "*", SearchOption.AllDirectories);
+                var cacheFiles = Directory.EnumerateFiles(LocalCacheDirectory, "*", RecursiveFiles);
                 foreach (var cacheFile in cacheFiles)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -790,13 +792,13 @@ public class BattleNetDetector : IGameDetector
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error parsing cache fragment {cacheFile}: {ex.Message}");
+                        Warn($"Error parsing cache fragment {cacheFile}: {ex.Message}");
                     }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                System.Diagnostics.Debug.WriteLine($"[BattleNetDetector] Error scanning cache directory: {ex.Message}");
+                Warn($"Error scanning cache directory: {ex.Message}");
             }
         }
     }
@@ -831,6 +833,17 @@ public class BattleNetDetector : IGameDetector
         return string.Concat(text.Where(char.IsLetterOrDigit)).ToLowerInvariant();
     }
 
+    // Only collapse aliases that the product table ties to the same Blizzard game.
+    private static readonly Dictionary<string, string> CanonicalCodes = KnownProducts
+        .GroupBy(pair => pair.Value, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(group => group.Key, group => group.First().Key, StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsProductCode(string id) =>
+        KnownProducts.ContainsKey(id) && id.Any(char.IsAsciiLetter) && id.Length <= 8;
+
+    private static string CanonicalCode(string id) =>
+        KnownProducts.TryGetValue(id, out var title) ? CanonicalCodes[title] : id;
+
     private void AddOrUpdateGame(
         Dictionary<string, DetectedGame> gamesMap,
         string productCode,
@@ -842,8 +855,7 @@ public class BattleNetDetector : IGameDetector
         if (string.IsNullOrWhiteSpace(title) || IgnoredComponents.Contains(title))
             return;
 
-        // Use normalized title as the primary deduplication key across different codes/aliases/formats
-        var key = NormalizeKey(title);
+        var key = CanonicalCode(productCode);
         if (string.IsNullOrWhiteSpace(key))
             return;
 
@@ -855,10 +867,7 @@ public class BattleNetDetector : IGameDetector
                 existing.IsInstalled = true;
                 existing.ExePath = exePath;
                 existing.StartDir = startDir;
-                if (!string.IsNullOrWhiteSpace(productCode))
-                {
-                    existing.LaunchArguments = $"battlenet://launch/{productCode}";
-                }
+
             }
             else if (existing.IsInstalled && string.IsNullOrWhiteSpace(existing.ExePath) && !string.IsNullOrWhiteSpace(exePath))
             {
@@ -876,7 +885,7 @@ public class BattleNetDetector : IGameDetector
                 IsInstalled = isInstalled,
                 ExePath = exePath,
                 StartDir = startDir,
-                LaunchArguments = $"battlenet://launch/{productCode}",
+                SourceId = key,
             };
         }
     }
@@ -885,7 +894,7 @@ public class BattleNetDetector : IGameDetector
     /// Finds the most likely main game executable in a directory,
     /// filtering out known non-game executables (crash reporters, updaters, installers).
     /// </summary>
-    private static string? FindMainExecutable(string directory)
+    private string? FindMainExecutable(string directory)
     {
         try
         {
@@ -898,8 +907,9 @@ public class BattleNetDetector : IGameDetector
                 .OrderByDescending(e => new FileInfo(e).Length) // Largest exe is usually the game
                 .FirstOrDefault();
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            Warn($"Cannot inspect {directory}: {ex.Message}");
             return null;
         }
     }

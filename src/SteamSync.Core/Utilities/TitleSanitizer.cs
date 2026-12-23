@@ -5,7 +5,7 @@ namespace SteamSync.Core.Utilities;
 /// <summary>
 /// Sanitizes game titles extracted from folder names by stripping repacker tags,
 /// scene group names, version numbers, and replacing separators with spaces.
-/// Designed to produce clean titles for accurate SteamGridDB fuzzy matching.
+/// Designed to produce clean titles for accurate SteamGridDB matching without dropping edition and year evidence.
 /// </summary>
 public static partial class TitleSanitizer
 {
@@ -13,33 +13,29 @@ public static partial class TitleSanitizer
     // Order matters: apply broader patterns first
 
     /// <summary>Matches repacker tags like [FitGirl], [DODI], [Tiny Repacks], etc.</summary>
-    [GeneratedRegex(@"\[.*?\]", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\[(?:FitGirl|DODI|Tiny Repacks|Repack)\b[^\]]*\]", RegexOptions.IgnoreCase)]
     private static partial Regex RepackerTagsRegex();
 
     /// <summary>Matches scene group suffixes like -RUNE, -CODEX, -SKIDROW, -PLAZA, -GOG, etc.</summary>
-    [GeneratedRegex(@"\s*-\s*(RUNE|CODEX|SKIDROW|PLAZA|HOODLUM|RELOADED|FLT|DARKSiDERS|TiNYiSO|GOG|DOGE|P2P|I_KnoW)\b",
+    [GeneratedRegex(@"\s*-\s*(RUNE|CODEX|SKIDROW|PLAZA|HOODLUM|RELOADED|FLT|DARKSiDERS|TiNYiSO|GOG|DOGE|P2P|I_KnoW|EMPRESS|VIREGA)\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex SceneGroupRegex();
 
-    /// <summary>
-    /// Matches generic trailing release-group suffixes: a hyphen followed by
-    /// an ALL-CAPS word at the end of the string (e.g., -VIREGA, -RUNE, -EMPRESS).
-    /// Must be at least 3 characters to avoid stripping legitimate subtitles like "-VR".
-    /// </summary>
-    [GeneratedRegex(@"\s*-\s*[A-Z][A-Z0-9]{2,}$", RegexOptions.Compiled)]
-    private static partial Regex GenericReleaseGroupRegex();
-
-    /// <summary>Matches version strings like v1.0, v2.3.1, Build.12345, etc.</summary>
-    [GeneratedRegex(@"\s*[vV]?\d+\.\d+[\.\d]*\b", RegexOptions.Compiled)]
+    /// <summary>Require a version marker. Bare dotted numbers can be titles or release years.</summary>
+    [GeneratedRegex(@"(?<![\p{L}\d])v\d+(?:\.\d+)+\b", RegexOptions.IgnoreCase)]
     private static partial Regex VersionNumberRegex();
 
     /// <summary>Matches build identifiers like Build 12345, Build.67890.</summary>
-    [GeneratedRegex(@"\s*Build[\.\\s]*\d+", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![\p{L}\d])Build[.\s_]*\d+\b", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex BuildNumberRegex();
 
     /// <summary>Matches common suffixes like (x64), (x86), (64-bit), etc.</summary>
     [GeneratedRegex(@"\s*\((?:x64|x86|64-bit|32-bit)\)", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex ArchSuffixRegex();
+
+    /// <summary>Matches trademark, registered, and copyright symbols like ®, ™, ©.</summary>
+    [GeneratedRegex(@"[®™©]", RegexOptions.Compiled)]
+    private static partial Regex TrademarkSymbolsRegex();
 
     /// <summary>Matches trailing hyphens and whitespace.</summary>
     [GeneratedRegex(@"[\s\-]+$", RegexOptions.Compiled)]
@@ -74,16 +70,16 @@ public static partial class TitleSanitizer
 
         var result = rawName.Trim();
 
-        // Remove repacker tags: [FitGirl], [DODI], etc.
-        result = RepackerTagsRegex().Replace(result, "");
+        // Remove trademark, copyright, registered symbols
+        result = TrademarkSymbolsRegex().Replace(result, "");
+
+        // Preserve bracketed edition and year tokens when the label is not a known release tag.
+        result = RepackerTagsRegex().Replace(result, " ").Replace('[', ' ').Replace(']', ' ').Trim();
 
         // Remove known scene group suffixes: -CODEX, -SKIDROW, etc.
         result = SceneGroupRegex().Replace(result, "");
 
-        // Remove generic trailing release-group suffixes: -VIREGA, -EMPRESS, etc.
-        result = GenericReleaseGroupRegex().Replace(result, "");
-
-        // Remove version numbers: v1.0, 2.3.1, etc.
+        // Remove explicit version numbers such as v1.0.
         result = VersionNumberRegex().Replace(result, "");
 
         // Remove build numbers: Build 12345

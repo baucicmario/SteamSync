@@ -43,7 +43,7 @@ public class GameDetectionServiceTests
     [Fact]
     public void ConfigureDefaults_SetsIncludeUninstalledGamesFromSettings()
     {
-        var service = new GameDetectionService();
+        var service = new GameDetectionService(new SyncLogger(false));
         var settings = new AppSettings { IncludeUninstalledGames = false };
 
         service.ConfigureDefaults(settings);
@@ -54,7 +54,7 @@ public class GameDetectionServiceTests
     [Fact]
     public async Task DetectAllGamesAsync_WhenIncludeUninstalledIsFalse_FiltersOutUninstalledGames()
     {
-        var service = new GameDetectionService();
+        var service = new GameDetectionService(new SyncLogger(false));
         service.IncludeUninstalledGames = false;
         service.RegisterDetector(new MockDetector());
 
@@ -68,7 +68,7 @@ public class GameDetectionServiceTests
     [Fact]
     public async Task DetectAllGamesAsync_WhenIncludeUninstalledIsTrue_IncludesUninstalledGames()
     {
-        var service = new GameDetectionService();
+        var service = new GameDetectionService(new SyncLogger(false));
         service.IncludeUninstalledGames = true;
         service.RegisterDetector(new MockDetector());
 
@@ -80,32 +80,21 @@ public class GameDetectionServiceTests
     }
 
     [Fact]
-    public async Task Detectors_WithIncludeUninstalledFalse_ExecuteGracefully()
+    public async Task FailureDoesNotDiscardOtherSources()
     {
-        var epic = new EpicGamesDetector(includeUninstalled: false);
-        var gog = new GogDetector(includeUninstalled: false);
-        var ubi = new UbisoftDetector(includeUninstalled: false);
-        var ea = new EaAppDetector(includeUninstalled: false);
-        var bnet = new BattleNetDetector(includeUninstalled: false);
-        var rockstar = new RockstarDetector(includeUninstalled: false);
+        var log = new SyncLogger(false);
+        var service = new GameDetectionService(log);
+        service.RegisterDetector(new FailingDetector());
+        service.RegisterDetector(new MockDetector());
+        Assert.Contains(await service.DetectAllGamesAsync(), game => game.IsInstalled);
+        Assert.Contains("fixture failure", log.FullLogText);
+    }
 
-        var epicGames = await epic.DetectGamesAsync();
-        var gogGames = await gog.DetectGamesAsync();
-        var ubiGames = await ubi.DetectGamesAsync();
-        var eaGames = await ea.DetectGamesAsync();
-        var bnetGames = await bnet.DetectGamesAsync();
-        var rockstarGames = await rockstar.DetectGamesAsync();
-
-        Assert.NotNull(epicGames);
-        Assert.NotNull(gogGames);
-        Assert.NotNull(ubiGames);
-        Assert.NotNull(eaGames);
-        Assert.NotNull(bnetGames);
-        Assert.NotNull(rockstarGames);
-
-        Assert.All(epicGames, g => Assert.True(g.IsInstalled));
-        Assert.All(eaGames, g => Assert.True(g.IsInstalled));
-        Assert.All(bnetGames, g => Assert.True(g.IsInstalled));
-        Assert.All(rockstarGames, g => Assert.True(g.IsInstalled));
+    private sealed class FailingDetector : IGameDetector
+    {
+        public string Name => "Broken";
+        public string PlatformId => Name;
+        public Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
+            => throw new IOException("fixture failure");
     }
 }
