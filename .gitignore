@@ -57,3 +57,8 @@ Desktop.ini
 
 # App data
 appsettings.local.json
+
+# Local code reviews and audit notes
+/.local-reports/
+/CODEBASE_AUDIT.md
+/CODEBASE_REVIEW_V2.md
