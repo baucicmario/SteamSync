@@ -1,0 +1,220 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:SteamSync.UI.ViewModels;assembly=SteamSync.UI"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="700"
+        x:Class="SteamSync.UI.Views.EditGameWindow"
+        x:DataType="vm:EditGameViewModel"
+        x:CompileBindings="False"
+        Title="Edit Game Details"
+        Width="680" Height="700"
+        MinWidth="540" MinHeight="560"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Background="#141417"
+        CanResize="True">
+
+  <Grid RowDefinitions="Auto, *, Auto">
+    
+    <!-- Header Banner -->
+    <Border Grid.Row="0" Background="#1c1c22" BorderThickness="0,0,0,1" BorderBrush="#2c2c36" Padding="20,16">
+      <Grid ColumnDefinitions="Auto, *">
+        <Border Grid.Column="0" Width="42" Height="42" CornerRadius="8" Background="#262632" Margin="0,0,14,0" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <TextBlock Text="🎮" FontSize="22" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="Edit Game Information" FontSize="18" FontWeight="Bold" Foreground="#f4f4f8"/>
+          <TextBlock Text="Correct misidentified executables, titles, launch arguments, or artwork IDs." FontSize="12" Foreground="#8c8c9a" Margin="0,2,0,0"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Main Form (Scrollable) -->
+    <ScrollViewer Grid.Row="1" Padding="20,16" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="16">
+        
+        <!-- Section 1: Identification -->
+        <Border Background="#1a1a20" BorderThickness="1" BorderBrush="#282834" CornerRadius="8" Padding="16">
+          <StackPanel Spacing="12">
+            <TextBlock Text="GAME IDENTITY" FontSize="11" FontWeight="Bold" Foreground="#78788a" LetterSpacing="0.5"/>
+
+            <!-- Game Title -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Display Title *" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+              <TextBox Text="{Binding Title, Mode=TwoWay}" 
+                       PlaceholderText="Game title as shown in Steam library..." 
+                       Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                       CornerRadius="6" Padding="10,8" FontSize="13"/>
+            </StackPanel>
+
+            <!-- Platform -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Platform / Source Launcher" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+              <TextBox Text="{Binding Platform, Mode=TwoWay}" 
+                       PlaceholderText="Platform name (e.g. Custom, Epic Games, GOG Galaxy...)" 
+                       Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                       CornerRadius="6" Padding="10,8" FontSize="13"/>
+              
+              <!-- Platform Quick Presets -->
+              <ItemsControl ItemsSource="{Binding PlatformPresets}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal"/>
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Button Command="{Binding $parent[Window].DataContext.SelectPlatformPresetCommand}"
+                            CommandParameter="{Binding}"
+                            Content="{Binding}"
+                            FontSize="11"
+                            Padding="8,4"
+                            Margin="0,4,6,0"
+                            Background="#262632"
+                            Foreground="#b0b0c2"
+                            CornerRadius="4"/>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 2: Launch & Path Configuration -->
+        <Border Background="#1a1a20" BorderThickness="1" BorderBrush="#282834" CornerRadius="8" Padding="16">
+          <StackPanel Spacing="12">
+            <TextBlock Text="EXECUTABLE &amp; LAUNCH PATHS" FontSize="11" FontWeight="Bold" Foreground="#78788a" LetterSpacing="0.5"/>
+
+            <!-- Executable Path -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Executable Path" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+              <Grid ColumnDefinitions="*, 8, Auto">
+                <TextBox Grid.Column="0" Text="{Binding ExePath, Mode=TwoWay}" 
+                         PlaceholderText="C:\Path\To\Game.exe"
+                         Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                         CornerRadius="6" Padding="10,8" FontSize="13"/>
+                <Button Grid.Column="2" Command="{Binding BrowseExeCommand}"
+                        Content="📁 Browse..." Padding="12,8"
+                        Background="#2d2d38" Foreground="#ffffff" CornerRadius="6"
+                        ToolTip.Tip="Locate the main game executable"/>
+              </Grid>
+            </StackPanel>
+
+            <!-- Working Directory -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Working Directory (Start In)" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+              <Grid ColumnDefinitions="*, 8, Auto, 6, Auto">
+                <TextBox Grid.Column="0" Text="{Binding StartDir, Mode=TwoWay}" 
+                         PlaceholderText="Defaults to executable folder if empty..."
+                         Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                         CornerRadius="6" Padding="10,8" FontSize="13"/>
+                <Button Grid.Column="2" Command="{Binding BrowseStartDirCommand}"
+                        Content="📂 Browse..." Padding="12,8"
+                        Background="#2d2d38" Foreground="#ffffff" CornerRadius="6"
+                        ToolTip.Tip="Select the working directory"/>
+                <Button Grid.Column="4" Command="{Binding UseExeDirectoryAsStartDirCommand}"
+                        Content="⚡ Exe Dir" Padding="10,8"
+                        Background="#262632" Foreground="#94a3b8" CornerRadius="6"
+                        ToolTip.Tip="Automatically use the executable's parent directory"/>
+              </Grid>
+            </StackPanel>
+
+            <!-- Launch Arguments -->
+            <StackPanel Spacing="6">
+              <TextBlock Text="Launch Arguments" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+              <TextBox Text="{Binding LaunchArguments, Mode=TwoWay}" 
+                       PlaceholderText="e.g. -fullscreen -novid +exec user.cfg"
+                       Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                       CornerRadius="6" Padding="10,8" FontSize="13"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 3: Steam Integration & Artwork -->
+        <Border Background="#1a1a20" BorderThickness="1" BorderBrush="#282834" CornerRadius="8" Padding="16">
+          <StackPanel Spacing="12">
+            <TextBlock Text="STEAM SHORTCUT &amp; ARTWORK" FontSize="11" FontWeight="Bold" Foreground="#78788a" LetterSpacing="0.5"/>
+
+            <!-- AppID Preview Badge -->
+            <Grid ColumnDefinitions="*, Auto" Margin="0,2">
+              <StackPanel Grid.Column="0">
+                <TextBlock Text="Saved Steam shortcut ID" FontSize="13" FontWeight="SemiBold" Foreground="#e0e0ea"/>
+                <TextBlock Text="Stable across edits. A legacy shortcut can have a different ID in Steam." FontSize="11" Foreground="#808092" Margin="0,2,0,0"/>
+              </StackPanel>
+              <Border Grid.Column="1" Background="#1e293b" BorderBrush="#334155" BorderThickness="1" CornerRadius="6" Padding="12,6" VerticalAlignment="Center">
+                <TextBlock Text="{Binding CalculatedSteamAppId}" FontFamily="Consolas, monospace" FontSize="14" FontWeight="Bold" Foreground="#38bdf8"/>
+              </Border>
+            </Grid>
+
+            <!-- Artwork Cache Status -->
+            <Grid ColumnDefinitions="*, Auto" Margin="0,2">
+              <TextBlock Grid.Column="0" Text="Artwork at last sync" FontSize="13" VerticalAlignment="Center" Foreground="#e0e0ea"/>
+              <Border Grid.Column="1" Background="#262632" CornerRadius="4" Padding="10,4" VerticalAlignment="Center">
+                <TextBlock Text="{Binding ArtworkCached, StringFormat='Cached: {0}'}" 
+                           Foreground="#4ade80" 
+                           FontSize="12" FontWeight="SemiBold"/>
+              </Border>
+            </Grid>
+
+            <!-- SteamGridDB & Official AppID Overrides -->
+            <Grid ColumnDefinitions="*, 14, *">
+              <!-- SteamGridDB ID -->
+              <StackPanel Grid.Column="0" Spacing="6">
+                <TextBlock Text="SteamGridDB Game ID (Optional)" FontSize="12" FontWeight="SemiBold" Foreground="#c8c8d8"/>
+                <TextBox Text="{Binding SteamGridDbIdText, Mode=TwoWay}" 
+                         PlaceholderText="e.g. 5249"
+                         Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                         CornerRadius="6" Padding="10,8" FontSize="12"/>
+              </StackPanel>
+
+              <!-- Official Steam Store AppID -->
+              <StackPanel Grid.Column="2" Spacing="6">
+                <TextBlock Text="Official Steam AppID (Optional)" FontSize="12" FontWeight="SemiBold" Foreground="#c8c8d8"/>
+                <TextBox Text="{Binding OfficialSteamAppIdText, Mode=TwoWay}" 
+                         PlaceholderText="e.g. 1086940"
+                         Background="#22222a" BorderBrush="#323242" Foreground="#ffffff"
+                         CornerRadius="6" Padding="10,8" FontSize="12"/>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 4: Game Flags -->
+        <Border Background="#1a1a20" BorderThickness="1" BorderBrush="#282834" CornerRadius="8" Padding="16">
+          <StackPanel Spacing="10">
+            <TextBlock Text="FLAGS &amp; OPTIONS" FontSize="11" FontWeight="Bold" Foreground="#78788a" LetterSpacing="0.5"/>
+            
+            <CheckBox IsChecked="{Binding IsInstalled}" Content="Installed on this PC" Foreground="#e0e0ea" FontSize="13"
+                      ToolTip.Tip="Whether this game's files are currently available on disk"/>
+            
+            <CheckBox IsChecked="{Binding IsVR}" Content="VR Title (Include in Steam VR Library)" Foreground="#e0e0ea" FontSize="13"
+                      ToolTip.Tip="Marks this shortcut as a VR game in Steam"/>
+          </StackPanel>
+        </Border>
+
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Bottom Actions Bar -->
+    <Border Grid.Row="2" Background="#18181e" BorderThickness="0,1,0,0" BorderBrush="#282834" Padding="20,14">
+      <Grid ColumnDefinitions="*, Auto, Auto">
+        <!-- Error Message -->
+        <TextBlock Grid.Column="0" Text="{Binding ErrorMessage}" Foreground="#f87171" 
+                   FontSize="12" FontWeight="Medium" VerticalAlignment="Center"
+                   IsVisible="{Binding HasError}" TextTrimming="CharacterEllipsis"/>
+
+        <!-- Cancel Button -->
+        <Button Grid.Column="1" Command="{Binding CancelCommand}"
+                Content="Cancel" Padding="16,8" Margin="0,0,10,0"
+                Background="#2a2a34" Foreground="#e0e0ea" CornerRadius="6" FontSize="13"/>
+
+        <!-- Save Button -->
+        <Button Grid.Column="2" Command="{Binding SaveCommand}"
+                Content="💾 Save Changes" Classes="accent" Padding="18,8"
+                CornerRadius="6" FontSize="13" FontWeight="SemiBold"/>
+      </Grid>
+    </Border>
+
+  </Grid>
+</Window>
