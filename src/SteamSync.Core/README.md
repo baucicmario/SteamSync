@@ -1,15 +1,23 @@
 # SteamSync.Core
 
-**Purpose:** This project contains the core business logic, domain models, and platform integration engines for SteamSync. It is responsible for scanning third-party launchers and custom folders, managing the local SQLite cache, downloading SteamGridDB artwork, and injecting shortcuts into Steam.
+> **AI agents:** Read [CONTEXT.md](CONTEXT.md) before editing anything here (module map, invariants, deferred legacy code, paired tests, and verification commands). Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-**Key Components:**
-- `Detection/`: Storefront detectors (Battle.net, EA App, Epic Games, GOG, Rockstar, Ubisoft, Xbox) and heuristic custom folder scanners.
-- `Steam/`: Binary `shortcuts.vdf` parser and writer, 64-bit AppID generator, launcher executable wrappers, and Steam process lifecycle manager.
-- `Artwork/`: SteamGridDB API client, artwork downloader/cache manager, and image processors for uninstalled title overlays.
-- `Data/`: SQLite database context (`SteamSyncDbContext`) and repository layer (`GameRepository`) for state persistence.
-- `Models/`: Data models for detected games, application settings, Steam shortcuts, and API payloads.
-- `Utilities/`: Helper utilities for CRC32 hashing, executable metadata inspection, regex title sanitization, and VR detection.
-- `Logging/`: Synchronization logger (`SyncLogger`) for operation auditing.
-- `Assets/`: Embedded launcher logos and platform icons.
+Core .NET class library (`net9.0-windows10.0.17763.0`) implementing game discovery, SQLite persistence, artwork/media caching, Steam shortcut injection, and logging for SteamSync.
 
-**Dependencies:** Relies on NuGet packages including `Microsoft.Data.Sqlite`, `SixLabors.ImageSharp`, `protobuf-net`, `YamlDotNet`, and `CommunityToolkit.Mvvm`; referenced by `src/SteamSync.UI` and `tests/SteamSync.Core.Tests`.
+## Folder Map
+
+- [LibraryWorkflow.cs](LibraryWorkflow.cs) — end-to-end discovery, enrichment, match changes, and sync coordinator
+- `Detection/` — 7 native launcher detectors (Epic, GOG, Ubisoft, EA, Battle.net, Rockstar, Xbox), `CustomFolderScanner`, `DiscoveryCache`, `DetectorStatus`, `LauncherActions`, `GameDetectionService`
+- `Data/` — `SteamSyncDbContext` (SQLite `PRAGMA user_version = 2`), `GameRepository`, `SettingsStore`
+- `Artwork/` — `MediaService` (`.cs`, `.Artwork.cs`, `.Matching.cs`), `MediaHttpClient`, `ArtworkIndex` (`media-index.json`)
+- `Steam/` — `ShortcutProfile`, `ShortcutsVdfParser`, `ShortcutsVdfWriter`, `SteamInjectorService`, `SteamPathResolver`, `SteamProcessManager`, `AppIdGenerator` *(plus 6 unused legacy `*ExecutableGenerator.cs` files kept outside the sync path pending owner decision)*
+- `Models/` — `DetectedGame`, `AppSettings`, `SteamShortcut`, `SteamGridDbModels`, `SteamStoreModels`
+- `Utilities/` — `Crc32`, `ExecutableMetadataReader`, `TitleSanitizer`, `VrDetectionUtility`
+- `Logging/` — `SyncLogger` (use `new SyncLogger(false)` in tests)
+- `Assets/Logos/` — platform logos copied to output by `SteamSync.Core.csproj`
+
+## Details & Verification
+
+- Architecture & workflows: [../../docs/01-BIG-PICTURE.md](../../docs/01-BIG-PICTURE.md)
+- Agent guide & invariants: [CONTEXT.md](CONTEXT.md)
+- Referenced by `src/SteamSync.UI` and `tests/SteamSync.Core.Tests`

@@ -1,0 +1,70 @@
+# Active Task & Remediation Register
+
+> Concise durable index from the `2026-12-23` post-refactor review (`OBSERVED` — re-verify exact lines in code before editing). Independent of local audit files.  
+> **Statuses:** `NOT_STARTED` | `READY` | `IN_PROGRESS` | `BLOCKED` | `AWAITING_APPROVAL` | `COMPLETE` | `CANCELLED`
+
+**Contract for Stages 1–5:** [workflows/bug-fix.md](workflows/bug-fix.md). Do not start any stage without explicit owner approval.
+
+## Stage 1 — Data Integrity & Ownership (`AWAITING_APPROVAL` | High)
+- **Scope:** `src/SteamSync.Core/Steam/`, `src/SteamSync.Core/Data/`, `tests/SteamSync.Core.Tests/`
+- **Gate:** Isolated xUnit regression tests + Release build/test pass.
+| ID | Summary |
+|---|---|
+| `V2-DATA-001` | `ShortcutsVdfWriter.Replace` TOCTOU handle race (`FileShare.Delete`) overwrites concurrent VDF edits |
+| `V2-DATA-002` | Unjournaled exact-AppID shortcut bypasses legacy target check; orphan sweep hides unrelated entries |
+| `V2-DATA-003` | Failed `ShortcutsVdfWriter.Replace` leaves `.steamsync.pending`, blocking future syncs |
+| `V2-DATA-004` | Stale full-row `WriteBatch` overwrites newer match, VR, and enrichment fields |
+| `V2-DATA-005` | `FindLegacy` blank-argument same-title branch merges distinct uninstalled products |
+| `V2-DATA-006` | `missingCustomTitles` flags unscanned roots; `Reconcile` lacks duplicate-key/non-zero `SteamAppId` guards |
+| `V2-DATA-007` | Legacy v0→v1 forces `ManualTitle=1`; `ReadGames` lacks null/date guards & `busy_timeout` |
+| `V2-DATA-008` | `ShortcutProfile` edge cases: deleted ID reuse, blank-`ExePath` unhide, stale `"VR"` tag, partial `LastSynced` |
+| `V2-DATA-009` | Unconditional `File.Delete(temp)` in `finally`; `SettingsStore` validation/concurrency gaps |
+
+## Stage 2 — Security, Runtime & Logger (`AWAITING_APPROVAL` | High)
+- **Deps:** `OQ-002` (`.NET 10 LTS`), `OQ-003` (`DataGrid`), `OQ-007` (build-target/pin rationale)
+- **Scope:** `*.csproj`, `Directory.Build.targets`, `src/SteamSync.Core/Logging/`, `src/SteamSync.Core/Steam/SteamProcessManager.cs`, `tests/SteamSync.Core.Tests/`
+- **Gate:** `dotnet list package --vulnerable --include-transitive` clean + build/tests + UI launch check.
+| ID | Summary |
+|---|---|
+| `V2-SEC-002` | `11` direct (`ImageSharp 4.1.0`, `System.Text.Json 10.0.11`, `YamlDotNet 18.1.0`) + `1` transitive (`SQLitePCLRaw.lib.e_sqlite3 2.1.10`) advisories; `.NET 9.0` EOL (`2026-11-10`) |
+| `V2-UI-001` | Major mismatch: `Avalonia 12.1.1` vs `Avalonia.Controls.DataGrid 11.0.6` |
+| `V2-UI-002` | `SyncLogger.Clear()` mutates UI-bound `ObservableCollection` off-thread; sync disk write under lock |
+| `V2-BUG-001` | `SteamProcessManager` elevated/inaccessible `steam.exe`, canonical path match, `StopAsync` error masking |
+
+## Stage 3 — Artwork, Fallback & Matching (`AWAITING_APPROVAL` | High)
+- **Scope:** `src/SteamSync.Core/Artwork/`, `src/SteamSync.Core/Utilities/`, `tests/SteamSync.Core.Tests/`
+- **Gate:** New artwork/case/fallback/VR tests + warm 100/1,000 benchmark still 0 remote/write churn.
+| ID | Summary |
+|---|---|
+| `V2-ART-001` | Case-sensitive `ArtworkIndex` dictionaries break ownership tracking on Windows |
+| `V2-ART-002` | Multi-profile / early-return artwork failures keep stale `ArtworkCached = true` |
+| `V2-ART-003` | Steam CDN fallback cached under `sgdb-{id}` can contaminate manual Fix Match selections |
+| `V2-ART-004` | `EnrichAsync` skips Store lookup when VR known, shares retry timer, loops on bad Store ID, drops backoff |
+| `V2-ART-005` | `ArtworkIndex.Write` TOCTOU, unlocked preview read, unpersisted `Originals` cleanup, duplicate `gridDirectories`, single-candidate skip |
+| `V2-ART-006` | Title normalization, numeral/diacritic/`&` matching gaps, sticky `AutoVR`, stale `MissingUntil` |
+
+## Stage 4 — Launcher Detection (`AWAITING_APPROVAL` | Medium–High)
+- **Scope:** `src/SteamSync.Core/Detection/`, `tests/SteamSync.Core.Tests/` | **Gate:** Isolated detector fixtures + live scan log check.
+| ID | Summary |
+|---|---|
+| `V2-DET-001` | `UbisoftDetector` dual-key `gamesMap` aliasing & skipped installed-only cache metadata |
+| `V2-DET-002` | `BattleNetDetector` cache-fragment substring false positives & dropped multi-product entries |
+| `V2-DET-003` | Unresolved EA `.dlf` licenses & stale non-EA registry paths poison `CanReconcile` |
+| `V2-DET-004` | `IncludeUninstalledGames=false` drops confirmed EA `IsInstalling=true` state |
+| `V2-DET-005` | `CustomFolderScanner` raw substring blacklist, whole-root abort on unreadable subfolder, empty title fallback |
+| `V2-DET-006` | Launcher-specific reliability gaps (Rockstar, EA, Epic, GOG, Xbox, `LauncherActions`) |
+
+## Stage 5 — UI, Fix Match & Cleanup (`AWAITING_APPROVAL` | Medium)
+- **Deps:** `OQ-001` (`V2-ARCH-001`), `OQ-004` (`V2-SEC-001`) | **Scope:** `src/SteamSync.UI/`, approved `src/SteamSync.Core/` items, `tests/SteamSync.Core.Tests/`
+| ID | Summary |
+|---|---|
+| `V2-UI-003` | `EditGameViewModel` mutates `OriginalGame` before commit, mismatches `PlatformPresets`, stale `IsVR` |
+| `V2-UI-004` | `FixMatchViewModel` startup/cancellation races & unguarded `MainWindow.OnClosing` |
+| `V2-UI-005` | Avalonia UI/MVVM correctness & usability defects |
+| `V2-ARCH-001` | *(Req. `OQ-001`)* Unused Roslyn `*ExecutableGenerator.cs` (`CS8604` at `EpicExecutableGenerator.cs:77`) |
+| `V2-ARCH-002` | Core/UI coupling, static OS/AppData deps, dead code, unused `SixLabors.ImageSharp.Drawing` |
+| `V2-SEC-001` | *(Req. `OQ-004`)* Plaintext `SteamGridDbApiKey` in `%AppData%\SteamSync\settings.json` |
+| `V2-PERF-001` | Remaining hot-path performance inefficiencies |
+
+## Stage 6 — Tests, Docs & Live Verification (`NOT_STARTED` | Medium)
+- **Items:** `V2-TEST-001` (detector/race/UI test gaps), `V2-DOC-001` (doc caveats), and manual disposable-profile checklist (startup/Settings, cold/warm detection, Sync refusal & Force Sync relaunch/cancel, manual rename/artwork preservation, `IncludeUninstalledGames`, Fix Match, launcher install prompts, legacy shortcut inspection).

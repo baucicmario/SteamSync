@@ -1,14 +1,21 @@
 # SteamSync.Core.Tests
 
-**Purpose:** This project contains unit and integration tests for the `SteamSync.Core` class library. It ensures the accuracy of game detection across various storefronts, Steam shortcut generation, binary VDF parsing/serialization, and title sanitization routines.
+> **AI agents:** Read [CONTEXT.md](CONTEXT.md) for the mandatory isolation rules, full 26-file test index, and benchmark commands. Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-**Key Components:**
-- `*DetectorTests.cs`: Unit tests for storefront detection logic (Battle.net, EA App, Epic Games, GOG, Rockstar, Ubisoft, Xbox) and overall `GameDetectionService`.
-- `ShortcutsVdfTests.cs`: Tests for binary `shortcuts.vdf` deserialization and serialization.
-- `AppIdGeneratorTests.cs`: Tests validating 64-bit Non-Steam AppID generation against Steam and BoilR standards.
-- `*ExecutableGeneratorTests.cs`: Tests verifying the generation of launcher URI executable wrappers.
-- `ArtworkManagerTests.cs`: Tests for artwork fetching, caching, and SteamGridDB response handling.
-- `TitleSanitizerTests.cs`: Tests for regex-based cleaning of scene group tags, version numbers, and folder names.
-- `SteamInjectorServiceTests.cs` & `AppSettingsTests.cs`: Tests for Steam shortcut injection workflows and configuration management.
+Isolated xUnit suite (`net9.0-windows10.0.17763.0`) covering `src/SteamSync.Core` and ViewModel/workflow behavior in `src/SteamSync.UI`.
 
-**Dependencies:** Directly references `src/SteamSync.Core` and utilizes `xunit`, `Microsoft.NET.Test.Sdk`, and `coverlet.collector`.
+## Quick Run (Windows PowerShell)
+
+```powershell
+dotnet build SteamSync.sln -c Release
+dotnet test tests/SteamSync.Core.Tests/SteamSync.Core.Tests.csproj -c Release --no-build --nologo
+```
+
+## Safety Guarantee
+
+Tests run strictly against temporary directories, isolated SQLite databases, in-memory loggers (`new SyncLogger(false)`), and fake HTTP/process handlers — no real Steam installations, `%AppData%\SteamSync\`, live processes, or network calls.
+
+## More Info
+
+- Complete file index, focused filter examples & opt-in benchmark env vars: [CONTEXT.md](CONTEXT.md)
+- Performance baselines & reproduction guide: [../../docs/PERFORMANCE.md](../../docs/PERFORMANCE.md)

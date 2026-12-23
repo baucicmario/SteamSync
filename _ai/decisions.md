@@ -1,0 +1,41 @@
+# Architectural & Restructuring Decisions
+
+> Records **CONFIRMED** decisions (explicit user approval) and **OBSERVED** architectural choices (seen in code/config without inventing historical reasoning). Do not convert `OBSERVED` choices into fabricated history.
+
+## CONFIRMED — Restructuring / AI Operating Decisions
+
+### DEC-001 — Level A Context Overlay (Zero Moves, Zero Git Ops)
+- **Date:** 2026-12-23 | **Status:** `APPROVED` | **Decision maker:** Project owner
+- **Decision:** Adapt ICM using additive navigation/context files (`AGENTS.md`, thin agent pointers, `_ai/`, 3 component `CONTEXT.md` files) plus targeted README/docs-index accuracy edits. Keep existing `src/`, `tests/`, `docs/`, and `references/` layout intact. Do not touch Git.
+- **Reasoning:** Existing .NET solution layout is already clean; working tree has uncommitted changes and `docs/` overlap with `origin/master`; additive overlay maximizes AI reliability with minimal risk.
+
+### DEC-002 — Single Source of Truth in `AGENTS.md` + Thin Tool Pointers
+- **Date:** 2026-12-23 | **Status:** `APPROVED` | **Decision maker:** Project owner
+- **Decision:** Maintain all shared AI instructions in root `AGENTS.md`; keep `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursorrules`, and `.windsurfrules` as minimal redirect pointers only.
+- **Consequences:** Instruction updates happen in one file (`AGENTS.md`) with zero rule drift across tools.
+
+### DEC-003 — Component `CONTEXT.md` Granularity (Option A)
+- **Date:** 2026-12-23 | **Status:** `APPROVED` | **Decision maker:** Project owner
+- **Decision:** Create exactly 3 component context guides: `src/SteamSync.Core/CONTEXT.md`, `src/SteamSync.UI/CONTEXT.md`, and `tests/SteamSync.Core.Tests/CONTEXT.md`. Defer deeper subfolder guides unless cold-start or task tests prove they are needed.
+
+### DEC-004 — Decouple Permanent Context from Temporary Audit Reports
+- **Date:** 2026-12-23 | **Status:** `APPROVED` | **Decision maker:** Project owner
+- **Decision:** Keep owner-managed audit reports local in the ignored `.local-reports/` directory. Do not edit/move them, and keep durable facts/task IDs inside `_ai/` without hard-linking permanent docs to temporary files.
+
+### DEC-005 — Adapt Van Clief ICM Budgets & Deterministic Script (Skip Pipeline Folders)
+- **Date:** 2026-12-23 | **Status:** `APPROVED` | **Decision maker:** Project owner
+- **Decision:** Tightened `AGENTS.md`, `_ai/status.md`, `_ai/tasks.md`, L2 workflows (`Inputs`/`Scope`/`Outputs`/`Steps`/`Checkpoint`), and component `CONTEXT.md` files to cut cold-start overhead by ~40%, and added read-only `_ai/scripts/verify-context.ps1` for deterministic link/case/secret/budget checks.
+- **Explicitly rejected (not suited to brownfield C#):** `stages/01-.../input|output` conveyor-belt folders (designed for linear content pipelines, not random-access codebases), a duplicate root `CONTEXT.md` beside auto-loaded `AGENTS.md`, and a separate `memory/` folder duplicating `_ai/decisions.md` + `_ai/status.md`.
+
+## OBSERVED — Existing Product Architecture Choices
+
+*(Original historical reasoning is `UNKNOWN` unless explicitly recorded in docs; evidence points to current code.)*
+
+- **Two-project split (`SteamSync.Core` + `SteamSync.UI`) + isolated `SteamSync.Core.Tests`:** Native C# library + Avalonia 12.1.1 MVVM UI without a DI container or MediatR. *Evidence:* `SteamSync.sln`, `src/SteamSync.Core/LibraryWorkflow.cs`, `src/SteamSync.UI/ViewModels/MainViewModel.cs`.
+- **Native C# storefront detectors (not Playnite SDK shim):** Replaced the historical Playnite-shim idea described in `project description.txt`. *Evidence:* `src/SteamSync.Core/Detection/*.cs`, `project description.txt:1`.
+- **Explicit `SelectedProfiles` & reversible shortcut hiding:** Sync requires non-empty `SelectedProfiles`; `IncludeUninstalledGames` defaults to `false`; disabling it hides managed uninstalled shortcuts rather than deleting them. *Evidence:* `src/SteamSync.Core/Models/AppSettings.cs`, `src/SteamSync.Core/Steam/ShortcutProfile.cs`, `docs/01-BIG-PICTURE.md`.
+- **Separate source identity vs. display metadata & overrides:** `SourcePlatform` + `SourceId` + `SourceScope` + `SourceTitle` remain decoupled from `Title`, `ManualMatchId`, `OfficialSteamAppId`, `ManualVR`, and `SteamAppId`. *Evidence:* `src/SteamSync.Core/Data/SteamSyncDbContext.cs`, `src/SteamSync.Core/Models/DetectedGame.cs`, `docs/01-BIG-PICTURE.md`.
+- **SQLite `PRAGMA user_version = 2`:** Transactional migrations; future schema versions above 2 fail closed. *Evidence:* `src/SteamSync.Core/Data/SteamSyncDbContext.cs`, `docs/01-BIG-PICTURE.md`.
+- **Shared media originals & SHA-256 ownership index:** `MediaService` + `ArtworkIndex` (`media-index.json`) download originals once across profiles and avoid overwriting user-edited or pre-existing Steam artwork. *Evidence:* `src/SteamSync.Core/Artwork/`, `docs/01-BIG-PICTURE.md`.
+- **In-process Windows Xbox package enumeration:** Targets `net9.0-windows10.0.17763.0` to use `PackageManager` instead of PowerShell. *Evidence:* `*.csproj`, `src/SteamSync.Core/Detection/XboxDetector.cs`, `docs/01-BIG-PICTURE.md`.
+- **Deferred legacy Roslyn executable generators:** Six `*ExecutableGenerator.cs` files remain in `src/SteamSync.Core/Steam/` outside the sync path pending `OQ-001`. *Evidence:* search across `src/` shows no references outside themselves and `*ExecutableGeneratorTests.cs`.

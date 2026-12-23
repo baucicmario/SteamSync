@@ -1,8 +1,9 @@
-# references
+# `references/` — External Reference Repositories (Read-Only)
 
-**Purpose:** This directory holds external reference codebases, submodules, and third-party tools that inform SteamSync's architecture and feature implementation. It acts as an internal reference library for reverse-engineered protocols, binary file formats, and platform integrations.
+> **AI agents: STOP.** Everything under `references/BoilR/` is an **external Rust git submodule** (318 files, including its own `.github/`, `.vscode/`, and `Cargo.toml`).
+> - Do **not** search it by default, do **not** edit it, and do **not** run git/submodule commands on it.
+> - Only read specific files inside it if the user explicitly asks to compare Steam VDF or CRC32 AppID algorithms.
 
-**Key Components:**
-- `BoilR/`: An external Rust-based reference project utilized for its implementations of binary Steam `shortcuts.vdf` manipulation, CRC32 AppID generation algorithms, and SteamGridDB artwork workflows.
+## Contents
 
-**Dependencies:** Provides reference algorithms and data structures adapted into native C# within `src/SteamSync.Core`.
+- `BoilR/` ([Readme.md](BoilR/Readme.md)) — upstream Rust reference used historically for Steam `shortcuts.vdf`, CRC32 AppID calculation, and SteamGridDB naming conventions. SteamSync implements these natively in C# under `src/SteamSync.Core/`.

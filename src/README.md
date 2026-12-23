@@ -1,9 +1,14 @@
-# src
+# `src/` — Solution Source Code
 
-**Purpose:** This folder serves as the root source directory for the SteamSync solution, organizing all production code into distinct architectural layers. It contains the business logic library and the desktop user interface application.
+> **AI agents:** Start at [../AGENTS.md](../AGENTS.md), then read the matching component guide before editing:
+> - [SteamSync.Core/CONTEXT.md](SteamSync.Core/CONTEXT.md) — core library, detectors, SQLite v2, media pipeline, Steam VDF sync
+> - [SteamSync.UI/CONTEXT.md](SteamSync.UI/CONTEXT.md) — Avalonia 12.1.1 MVVM desktop app
 
-**Key Components:**
-- `SteamSync.Core`: Class library project containing the game detection engine, Steam integration services, database storage, artwork management, and utility classes.
-- `SteamSync.UI`: Avalonia UI desktop application project implementing the MVVM presentation layer, view models, and user settings interface.
+## Projects
 
-**Dependencies:** Depends on external NuGet packages defined in the respective `.csproj` files, and is tested by test suites in the `tests` directory.
+| Project | Output | Purpose |
+|---|---|---|
+| [SteamSync.Core](SteamSync.Core/README.md) | Class library (`net9.0-windows10.0.17763.0`) | Game detection, persistence, media/artwork caching, Steam VDF injection, logging |
+| [SteamSync.UI](SteamSync.UI/README.md) | Windows desktop app (`WinExe`, `net9.0-windows10.0.17763.0`) | Avalonia MVVM UI for library browsing, settings, Edit Game, Fix Match, and sync |
+
+Tests live in [../tests/SteamSync.Core.Tests](../tests/SteamSync.Core.Tests/README.md).

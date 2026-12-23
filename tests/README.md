@@ -1,8 +1,9 @@
-# tests
+# `tests/` — Automated Test Suites
 
-**Purpose:** This folder contains the automated testing suites for the SteamSync solution. It provides unit and integration tests to validate the correctness, stability, and reliability of the application's core functionality.
+> **AI agents:** Start at [../AGENTS.md](../AGENTS.md), then read [SteamSync.Core.Tests/CONTEXT.md](SteamSync.Core.Tests/CONTEXT.md) for isolation rules, the complete test-file index, and exact PowerShell commands.
 
-**Key Components:**
-- `SteamSync.Core.Tests`: An xUnit-based test project containing comprehensive test fixtures for game detectors, Steam VDF parsing, AppID generation, title sanitization, and database operations.
+## Projects
 
-**Dependencies:** Directly references and tests the projects in `src/SteamSync.Core`.
+- [SteamSync.Core.Tests](SteamSync.Core.Tests/README.md) — isolated xUnit test suite referencing both `src/SteamSync.Core` and `src/SteamSync.UI`.
+
+All default tests use temporary directories, in-memory loggers (`SyncLogger(false)`), and fake HTTP/process handlers. They do **not** touch real Steam files, `%AppData%\SteamSync`, running processes, or external networks.

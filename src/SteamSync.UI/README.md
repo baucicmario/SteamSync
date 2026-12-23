@@ -1,12 +1,19 @@
 # SteamSync.UI
 
-**Purpose:** This project provides the cross-platform desktop user interface for SteamSync, built with Avalonia UI following the MVVM pattern. It allows users to view detected games, configure SteamGridDB credentials, manage custom scan folders, and trigger synchronization or Steam restarts.
+> **AI agents:** Read [CONTEXT.md](CONTEXT.md) before editing anything here (MVVM map, `SettingsStore` ownership, Avalonia package caution, and verification commands). Root rules: [../../AGENTS.md](../../AGENTS.md).
 
-**Key Components:**
-- `Views/`: Avalonia XAML views including `MainWindow.axaml`, `GameListView.axaml`, and `SettingsView.axaml`.
-- `ViewModels/`: MVVM view models including `MainViewModel.cs`, `GameListViewModel.cs`, and `SettingsViewModel.cs` managing presentation state and user commands.
-- `Program.cs` & `App.axaml`: Application entry point, styling configurations, Fluent theme setup, and resource bindings.
-- `ViewLocator.cs`: View locator mapping view models to their corresponding XAML views.
-- `Assets/`: Application icons and visual assets.
+Windows desktop application (`WinExe`, `net9.0-windows10.0.17763.0`) built with Avalonia UI `12.1.1` (Fluent theme) and `CommunityToolkit.Mvvm` `8.4.2`.
 
-**Dependencies:** Heavily relies on `src/SteamSync.Core` for all backend operations, data access, and settings management; utilizes Avalonia UI framework packages and `CommunityToolkit.Mvvm`.
+## Structure
+
+- `Program.cs`, `App.axaml(.cs)`, `ViewLocator.cs`, `app.manifest` — desktop entry point, theme setup, view locator, and Windows manifest
+- `ViewModels/` — `MainViewModel`, `GameListViewModel`, `SettingsViewModel`, `EditGameViewModel`, `FixMatchViewModel`, `ViewModelBase`
+- `Views/` — `MainWindow`, `GameListView`, `SettingsView`, `EditGameWindow`, `FixMatchWindow` (each `.axaml` + `.axaml.cs`)
+- `Assets/avalonia-logo.ico` — embedded app icon (`AvaloniaResource`)
+- `Models/` — intentionally empty directory referenced in `SteamSync.UI.csproj` (do not delete)
+
+## Details & Verification
+
+- All heavy discovery, SQLite, HTTP, and Steam sync work is delegated to `src/SteamSync.Core` (`LibraryWorkflow`).
+- Agent guide & caveats: [CONTEXT.md](CONTEXT.md)
+- Run locally: `dotnet run --project src/SteamSync.UI/SteamSync.UI.csproj -c Release`

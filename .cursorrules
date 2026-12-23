@@ -1,0 +1,4 @@
+# Read AGENTS.md first.
+# AGENTS.md is the single source of truth for all project rules, navigation,
+# protected paths, build/test commands, and approval gates.
+# Do not duplicate or diverge instructions in this file.
