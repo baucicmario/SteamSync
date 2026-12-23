@@ -33,8 +33,8 @@ public static class AppIdGenerator
     }
 
     /// <summary>
-    /// Calculates the full 64-bit AppID used for steam://rungameid/ URLs
-    /// and grid artwork file naming.
+    /// Calculates the full 64-bit AppID used for steam://rungameid/ URLs.
+    /// Artwork uses the 32-bit shortcut ID.
     ///
     /// Algorithm:
     /// 1. Get the 32-bit shortcut AppID

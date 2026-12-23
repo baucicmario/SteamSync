@@ -5,20 +5,15 @@ namespace SteamSync.Core.Tests;
 public class AppIdGeneratorTests
 {
     [Fact]
-    public void GenerateShortcutAppId_MatchesExpectedBoilROutput()
+    public void GenerateShortcutAppId_MatchesIndependentCrcVector()
     {
-        // BoilR's output for specific inputs is deterministic.
-        // Let's test a known CRC32 output.
-        // Example: exe="C:\\Games\\Test.exe", appName="Test Game"
+        // Python zlib.crc32(rb'C:\Games\Test.exeTest Game') | 0x80000000.
         var exe = "C:\\Games\\Test.exe";
         var appName = "Test Game";
 
-        var expectedCrc = Utilities.Crc32.Compute(exe + appName);
-        var expectedAppId = expectedCrc | 0x80000000u;
-
         var appId = AppIdGenerator.GenerateShortcutAppId(exe, appName);
         
-        Assert.Equal(expectedAppId, appId);
+        Assert.Equal(0x98835dfau, appId);
         // Ensure top bit is set
         Assert.True((appId & 0x80000000u) != 0);
     }

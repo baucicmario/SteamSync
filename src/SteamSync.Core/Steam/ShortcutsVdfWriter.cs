@@ -1,107 +1,139 @@
-using System.Text;
+using System.Globalization;
 using SteamSync.Core.Models;
 
 namespace SteamSync.Core.Steam;
 
-/// <summary>
-/// Writes Steam's binary shortcuts.vdf format.
-/// Produces output compatible with Steam's expected binary VDF structure.
-/// </summary>
+/// <summary>Lossless binary KeyValues serialization and recoverable file replacement.</summary>
 public static class ShortcutsVdfWriter
 {
-    private const byte TYPE_OBJECT = 0x00;
-    private const byte TYPE_STRING = 0x01;
-    private const byte TYPE_INT32 = 0x02;
-    private const byte TYPE_END = 0x08;
-
-    /// <summary>
-    /// Writes a list of shortcuts to a shortcuts.vdf file.
-    /// </summary>
     public static void Write(string filePath, IReadOnlyList<SteamShortcut> shortcuts)
     {
-        var data = Serialize(shortcuts);
-
-        // Ensure directory exists
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-            Directory.CreateDirectory(dir);
-
-        File.WriteAllBytes(filePath, data);
+        var before = ReadExisting(filePath);
+        if (before != null) ShortcutsVdfParser.Parse(before);
+        var after = Serialize(shortcuts);
+        if (!after.AsSpan().SequenceEqual(before))
+            Replace(filePath, before, after);
     }
 
-    /// <summary>
-    /// Serializes shortcuts to binary VDF format.
-    /// </summary>
+    internal static byte[]? ReadExisting(string path)
+    {
+        try { return File.ReadAllBytes(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
+    internal static void Replace(string path, byte[]? before, byte[] after)
+    {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        try
+        {
+            WriteDurable(temp, after);
+            var staged = File.ReadAllBytes(temp);
+            if (!staged.AsSpan().SequenceEqual(after))
+                throw new IOException("Staged shortcuts.vdf differs from the intended output.");
+            ShortcutsVdfParser.Parse(staged);
+            if (before == null)
+            {
+                File.Move(temp, path); // Never overwrite a file created since the read.
+                return;
+            }
+
+            // Keep other writers out between checking the original and the atomic replacement.
+            using var original = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (original.Length != before.Length)
+                throw new IOException("shortcuts.vdf changed during sync. Retry after Steam exits.");
+            var current = new byte[before.Length];
+            original.ReadExactly(current);
+            if (!current.AsSpan().SequenceEqual(before))
+                throw new IOException("shortcuts.vdf changed during sync. Retry after Steam exits.");
+
+            File.Replace(temp, path, path + ".bak");
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+
+    internal static void WriteDurable(string path, byte[] data)
+    {
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        output.Write(data);
+        output.Flush(flushToDisk: true);
+    }
+
     public static byte[] Serialize(IReadOnlyList<SteamShortcut> shortcuts)
     {
-        using var ms = new MemoryStream();
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, ShortcutsVdfParser.Utf8);
+        Header(writer, 0, "shortcuts");
 
-        // Root object header: 0x00 "shortcuts" 0x00
-        ms.WriteByte(TYPE_OBJECT);
-        WriteNullTerminatedString(ms, "shortcuts");
-
-        // Write each shortcut
-        for (int i = 0; i < shortcuts.Count; i++)
+        // Leave sparse/original Steam indices alone. New entries use the next unused index.
+        var reserved = shortcuts.Where(s => s.OriginalIndex != null).Select(s => s.Order).ToHashSet();
+        int next = 0;
+        foreach (var shortcut in shortcuts)
         {
-            var shortcut = shortcuts[i];
+            while (reserved.Contains(next)) next++;
+            Header(writer, 0, shortcut.OriginalIndex ?? (next++).ToString(CultureInfo.InvariantCulture));
 
-            // Shortcut object header: 0x00 "{index}" 0x00
-            ms.WriteByte(TYPE_OBJECT);
-            WriteNullTerminatedString(ms, i.ToString());
-
-            // Write all properties
-            WriteInt32(ms, "appid", shortcut.AppId);
-            WriteString(ms, "AppName", shortcut.AppName);
-            WriteString(ms, "Exe", shortcut.Exe);
-            WriteString(ms, "StartDir", shortcut.StartDir);
-            WriteString(ms, "icon", shortcut.Icon);
-            WriteString(ms, "ShortcutPath", shortcut.ShortcutPath);
-            WriteString(ms, "LaunchOptions", shortcut.LaunchOptions);
-            WriteInt32(ms, "IsHidden", shortcut.IsHidden ? 1u : 0u);
-            WriteInt32(ms, "AllowDesktopConfig", shortcut.AllowDesktopConfig ? 1u : 0u);
-            WriteInt32(ms, "AllowOverlay", shortcut.AllowOverlay ? 1u : 0u);
-            WriteInt32(ms, "OpenVR", shortcut.OpenVr);
-            WriteInt32(ms, "Devkit", shortcut.DevKit);
-            WriteString(ms, "DevkitGameID", shortcut.DevKitGameId);
-            WriteInt32(ms, "DevkitOverrideAppID", shortcut.DevKitOverrideAppId);
-            WriteInt32(ms, "LastPlayTime", shortcut.LastPlayTime);
-
-            // Write tags
-            ms.WriteByte(TYPE_OBJECT);
-            WriteNullTerminatedString(ms, "tags");
-            for (int t = 0; t < shortcut.Tags.Count; t++)
+            foreach (var (name, value) in shortcut.Fields)
             {
-                WriteString(ms, t.ToString(), shortcut.Tags[t]);
+                switch (value)
+                {
+                    case string text:
+                        Header(writer, 1, name);
+                        Text(writer, text);
+                        break;
+                    case uint number:
+                        Header(writer, 2, name);
+                        writer.Write(number);
+                        break;
+                    case List<string>:
+                        WriteTags(writer, name, shortcut);
+                        break;
+                    case byte[] raw:
+                        writer.Write(raw);
+                        break;
+                    default: throw new InvalidDataException($"Invalid field value for {name}.");
+                }
             }
-            ms.WriteByte(TYPE_END); // End tags
+            if (!shortcut.Fields.ContainsKey("tags") && shortcut.Tags.Count > 0)
+                WriteTags(writer, "tags", shortcut);
+            writer.Write((byte)8);
+        }
+        writer.Write((byte)8);
+        writer.Write((byte)8);
+        return stream.ToArray();
+    }
 
-            ms.WriteByte(TYPE_END); // End shortcut
+    private static void WriteTags(BinaryWriter writer, string name, SteamShortcut shortcut)
+    {
+        Header(writer, 0, name);
+        if (shortcut.OriginalTags is { } original && shortcut.Tags.SequenceEqual(original.Values))
+        {
+            writer.Write(original.Bytes);
+            return;
         }
 
-        ms.WriteByte(TYPE_END); // End shortcuts root
-        ms.WriteByte(TYPE_END); // Final terminator
-
-        return ms.ToArray();
+        for (int i = 0; i < shortcut.Tags.Count; i++)
+        {
+            Header(writer, 1, i.ToString(CultureInfo.InvariantCulture));
+            Text(writer, shortcut.Tags[i]);
+        }
+        writer.Write((byte)8);
     }
 
-    private static void WriteString(MemoryStream ms, string key, string value)
+    private static void Header(BinaryWriter writer, byte type, string key)
     {
-        ms.WriteByte(TYPE_STRING);
-        WriteNullTerminatedString(ms, key);
-        WriteNullTerminatedString(ms, value ?? string.Empty);
+        writer.Write(type);
+        Text(writer, key);
     }
 
-    private static void WriteInt32(MemoryStream ms, string key, uint value)
+    private static void Text(BinaryWriter writer, string value)
     {
-        ms.WriteByte(TYPE_INT32);
-        WriteNullTerminatedString(ms, key);
-        ms.Write(BitConverter.GetBytes(value), 0, 4);
-    }
-
-    private static void WriteNullTerminatedString(MemoryStream ms, string value)
-    {
-        var bytes = Encoding.UTF8.GetBytes(value);
-        ms.Write(bytes, 0, bytes.Length);
-        ms.WriteByte(0x00); // Null terminator
+        if (value.Contains('\0')) throw new InvalidDataException("A shortcut field contains an embedded null.");
+        writer.Write(ShortcutsVdfParser.Utf8.GetBytes(value));
+        writer.Write((byte)0);
     }
 }

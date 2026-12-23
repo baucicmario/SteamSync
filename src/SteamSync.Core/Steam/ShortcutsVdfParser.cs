@@ -1,247 +1,137 @@
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using SteamSync.Core.Models;
 
 namespace SteamSync.Core.Steam;
 
-/// <summary>
-/// Parses Steam's binary shortcuts.vdf format.
-///
-/// Binary VDF format markers:
-/// - 0x00 = Object/Map start
-/// - 0x01 = String value
-/// - 0x02 = 32-bit integer value
-/// - 0x08 = Object/Section end
-///
-/// File structure:
-///   0x00 "shortcuts" 0x00
-///     0x00 "0" 0x00 [key-value pairs...] 0x08
-///     0x00 "1" 0x00 [key-value pairs...] 0x08
-///   0x08 0x08
-/// </summary>
+/// <summary>Reads the entire binary KeyValues document or rejects it. A partial list is unsafe for sync.</summary>
 public static class ShortcutsVdfParser
 {
-    private const byte TYPE_OBJECT = 0x00;
-    private const byte TYPE_STRING = 0x01;
-    private const byte TYPE_INT32 = 0x02;
-    private const byte TYPE_END = 0x08;
+    internal static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly SteamShortcut Schema = new();
 
-    /// <summary>
-    /// Parses a shortcuts.vdf binary file and returns all shortcuts.
-    /// </summary>
-    /// <param name="filePath">Path to shortcuts.vdf.</param>
-    /// <returns>List of parsed shortcuts.</returns>
     public static List<SteamShortcut> Parse(string filePath)
     {
-        if (!File.Exists(filePath))
-            return new List<SteamShortcut>();
-
-        var data = File.ReadAllBytes(filePath);
-        return Parse(data);
+        try { return Parse(File.ReadAllBytes(filePath)); }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
     }
 
-    /// <summary>
-    /// Parses shortcuts.vdf binary data and returns all shortcuts.
-    /// </summary>
     public static List<SteamShortcut> Parse(byte[] data)
     {
-        var shortcuts = new List<SteamShortcut>();
-        var offset = 0;
-
-        // Skip the root "shortcuts" object header
-        // Expected: 0x00 "shortcuts" 0x00
-        if (offset < data.Length && data[offset] == TYPE_OBJECT)
-        {
-            offset++;
-            var rootName = ReadNullTerminatedString(data, ref offset);
-            // rootName should be "shortcuts"
-        }
-
-        // Read each shortcut entry
-        while (offset < data.Length)
-        {
-            if (data[offset] == TYPE_END)
-            {
-                offset++;
-                break; // End of shortcuts section
-            }
-
-            if (data[offset] == TYPE_OBJECT)
-            {
-                offset++;
-                var orderStr = ReadNullTerminatedString(data, ref offset);
-                var shortcut = ReadShortcutObject(data, ref offset);
-
-                if (int.TryParse(orderStr, out var order))
-                    shortcut.Order = order;
-
-                shortcuts.Add(shortcut);
-            }
-            else
-            {
-                break; // Unexpected format
-            }
-        }
-
-        return shortcuts;
+        try { return new Reader(data).ReadDocument(); }
+        catch (DecoderFallbackException ex) { throw new InvalidDataException("Invalid UTF-8 in shortcuts.vdf.", ex); }
     }
 
-    private static SteamShortcut ReadShortcutObject(byte[] data, ref int offset)
+    private sealed class Reader(byte[] data)
     {
-        var shortcut = new SteamShortcut();
+        private int _offset;
 
-        while (offset < data.Length)
+        public List<SteamShortcut> ReadDocument()
         {
-            var type = data[offset];
+            if (Next() != 0 || Text() != "shortcuts")
+                throw new InvalidDataException("Missing shortcuts.vdf root.");
 
-            if (type == TYPE_END)
+            var result = new List<SteamShortcut>();
+            var indices = new HashSet<int>();
+            while (Next() is var type && type != 8)
             {
-                offset++;
-                break;
+                var index = Text();
+                if (type != 0 || !int.TryParse(index, NumberStyles.None, CultureInfo.InvariantCulture, out var order)
+                    || !indices.Add(order))
+                    throw new InvalidDataException("Expected a unique numeric shortcut index.");
+
+                var entry = new SteamShortcut(index, order);
+                ReadEntry(entry);
+                result.Add(entry);
             }
+            if (Next() != 8 || _offset != data.Length)
+                throw new InvalidDataException("Invalid end of shortcuts.vdf.");
+            return result;
+        }
 
-            offset++;
-            var key = ReadNullTerminatedString(data, ref offset);
+        private void ReadEntry(SteamShortcut entry)
+        {
+            while (Next() is var type && type != 8)
+            {
+                var key = Text();
+                if (Schema.Fields.TryGetValue(key, out var expected))
+                {
+                    if ((expected is uint && type != 2) || (expected is string && type != 1)
+                        || (expected is List<string> && type != 0))
+                        throw new InvalidDataException($"Invalid field type for {key}.");
 
+                    object value = type switch
+                    {
+                        1 => Text(),
+                        2 => BinaryPrimitives.ReadUInt32LittleEndian(Take(4)),
+                        _ => ReadTags(entry)
+                    };
+                    entry.Fields.AddChecked(key, value);
+                }
+                else
+                {
+                    // Unknown scalar or nested object. Validate its framing and retain its exact payload.
+                    int start = _offset - 1 - Utf8.GetByteCount(key) - 1;
+                    SkipValue(type, 0);
+                    entry.Fields.AddChecked(key, data[start.._offset]);
+                }
+            }
+        }
+
+        private List<string> ReadTags(SteamShortcut entry)
+        {
+            var start = _offset;
+            while (Next() is var type && type != 8)
+            {
+                if (type != 1) throw new InvalidDataException("Expected string tag.");
+                Text(); // Preserve exact existing indices, even if they are sparse.
+                entry.Tags.Add(Text());
+            }
+            entry.OriginalTags = (entry.Tags.ToArray(), data[start.._offset]);
+            return entry.Tags;
+        }
+
+        private void SkipValue(byte type, int depth)
+        {
+            if (depth > 64) throw new InvalidDataException("Excessive nesting in shortcuts.vdf.");
             switch (type)
             {
-                case TYPE_STRING:
-                    var strValue = ReadNullTerminatedString(data, ref offset);
-                    SetStringProperty(shortcut, key, strValue);
-                    break;
-
-                case TYPE_INT32:
-                    var intValue = ReadInt32(data, ref offset);
-                    SetIntProperty(shortcut, key, intValue);
-                    break;
-
-                case TYPE_OBJECT:
-                    // Nested object (e.g., "tags")
-                    if (key.Equals("tags", StringComparison.OrdinalIgnoreCase))
+                case 0:
+                    while (Next() is var child && child != 8)
                     {
-                        shortcut.Tags = ReadTagsObject(data, ref offset);
-                    }
-                    else
-                    {
-                        SkipObject(data, ref offset);
+                        Text();
+                        SkipValue(child, depth + 1);
                     }
                     break;
+                case 1: Text(); break;
+                case 2 or 3 or 4 or 6: Take(4); break;
+                case 7: Take(8); break;
+                default: throw new InvalidDataException($"Unsupported binary KeyValues type {type}.");
             }
         }
 
-        return shortcut;
-    }
+        private byte Next() => Take(1)[0];
 
-    private static void SetStringProperty(SteamShortcut shortcut, string key, string value)
-    {
-        switch (key.ToLowerInvariant())
+        private ReadOnlySpan<byte> Take(int length)
         {
-            case "appname": shortcut.AppName = value; break;
-            case "exe": shortcut.Exe = value; break;
-            case "startdir": shortcut.StartDir = value; break;
-            case "icon": shortcut.Icon = value; break;
-            case "shortcutpath": shortcut.ShortcutPath = value; break;
-            case "launchoptions": shortcut.LaunchOptions = value; break;
-            case "devkitgameid": shortcut.DevKitGameId = value; break;
+            if (length > data.Length - _offset) throw new InvalidDataException("Truncated shortcuts.vdf.");
+            var bytes = data.AsSpan(_offset, length);
+            _offset += length;
+            return bytes;
         }
-    }
 
-    private static void SetIntProperty(SteamShortcut shortcut, string key, uint value)
-    {
-        switch (key.ToLowerInvariant())
+        private string Text()
         {
-            case "appid": shortcut.AppId = value; break;
-            case "ishidden": shortcut.IsHidden = value != 0; break;
-            case "allowdesktopconfig": shortcut.AllowDesktopConfig = value != 0; break;
-            case "allowoverlay": shortcut.AllowOverlay = value != 0; break;
-            case "openvr": shortcut.OpenVr = value; break;
-            case "devkit": shortcut.DevKit = value; break;
-            case "devkitoverrideappid": shortcut.DevKitOverrideAppId = value; break;
-            case "lastplaytime": shortcut.LastPlayTime = value; break;
+            int length = data.AsSpan(_offset).IndexOf((byte)0);
+            if (length < 0) throw new InvalidDataException("Unterminated string in shortcuts.vdf.");
+            return Utf8.GetString(Take(length + 1)[..length]);
         }
     }
 
-    private static List<string> ReadTagsObject(byte[] data, ref int offset)
+    private static void AddChecked(this Dictionary<string, object> fields, string key, object value)
     {
-        var tags = new List<string>();
-
-        while (offset < data.Length)
-        {
-            var type = data[offset];
-
-            if (type == TYPE_END)
-            {
-                offset++;
-                break;
-            }
-
-            offset++;
-            var key = ReadNullTerminatedString(data, ref offset);
-
-            if (type == TYPE_STRING)
-            {
-                var value = ReadNullTerminatedString(data, ref offset);
-                tags.Add(value);
-            }
-            else if (type == TYPE_INT32)
-            {
-                ReadInt32(data, ref offset); // Skip
-            }
-        }
-
-        return tags;
-    }
-
-    private static void SkipObject(byte[] data, ref int offset)
-    {
-        while (offset < data.Length)
-        {
-            var type = data[offset];
-
-            if (type == TYPE_END)
-            {
-                offset++;
-                break;
-            }
-
-            offset++;
-            ReadNullTerminatedString(data, ref offset); // Skip key
-
-            switch (type)
-            {
-                case TYPE_STRING:
-                    ReadNullTerminatedString(data, ref offset);
-                    break;
-                case TYPE_INT32:
-                    ReadInt32(data, ref offset);
-                    break;
-                case TYPE_OBJECT:
-                    SkipObject(data, ref offset);
-                    break;
-            }
-        }
-    }
-
-    private static string ReadNullTerminatedString(byte[] data, ref int offset)
-    {
-        var start = offset;
-        while (offset < data.Length && data[offset] != 0x00)
-            offset++;
-
-        var result = Encoding.UTF8.GetString(data, start, offset - start);
-        offset++; // Skip the null terminator
-        return result;
-    }
-
-    private static uint ReadInt32(byte[] data, ref int offset)
-    {
-        if (offset + 4 > data.Length)
-        {
-            offset = data.Length;
-            return 0;
-        }
-
-        var value = BitConverter.ToUInt32(data, offset);
-        offset += 4;
-        return value;
+        if (!fields.TryAdd(key, value)) throw new InvalidDataException($"Duplicate shortcut field {key}.");
     }
 }
