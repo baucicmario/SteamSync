@@ -1,3 +1,4 @@
+Historical proposal. For current product behavior, see README.md and docs/01-BIG-PICTURE.md.
 
 
 1. PROJECT OVERVIEW
