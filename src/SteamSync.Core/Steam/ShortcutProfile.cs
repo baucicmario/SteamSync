@@ -12,6 +12,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     internal sealed class Changes
     {
         public Dictionary<uint, uint> Ids { get; } = [];
+        public HashSet<uint> Native { get; } = [];
         public List<string> Errors { get; } = [];
         public List<string> Warnings { get; } = [];
         public HashSet<uint> ChangedAppIds { get; } = [];
@@ -33,7 +34,8 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     private bool _stateChanged;
 
     public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam,
-        CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null)
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null,
+        SteamOwnership.Library? library = null)
     {
         // Serialize cooperating instances without creating lock files on every warm sync.
         string key = Fingerprint(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
@@ -51,7 +53,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                 throw new IOException("Missing shortcuts.vdf. Inspect and restore your backup before syncing.");
             var shortcuts = before == null ? [] : ShortcutsVdfParser.Parse(before);
             _entries = Recover(before);
-            Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled);
+            Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled, library);
             token.ThrowIfCancellationRequested();
 
             var changed = _changes.Added != 0 || _changes.Updated != 0 || _changes.Removed != 0;
@@ -76,7 +78,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
             {
                 if (changed)
                 {
-                    ShortcutsVdfWriter.Replace(path, before, after!, replace);
+                    ShortcutsVdfWriter.Replace(path, before, after!, replace, steam);
                     if (Fingerprint(ShortcutsVdfWriter.ReadExisting(path)) != journal.After)
                         throw new IOException("Steam changed shortcuts.vdf during commit. Review the pending journal.");
                 }
@@ -130,7 +132,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     }
 
     private void Merge(List<SteamShortcut> shortcuts, IReadOnlyList<DetectedGame> games, bool includeUninstalled,
-        CancellationToken token, Func<string, string?, bool>? isSourceEnabled)
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled, SteamOwnership.Library? library)
     {
         var byId = shortcuts.ToLookup(s => s.AppId);
         var candidates = games.ToLookup(g => g.SteamAppId != 0 || string.IsNullOrWhiteSpace(g.ExePath)
@@ -211,6 +213,17 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                     string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase) &&
                     (isSourceEnabled == null || isSourceEnabled(previous.Source, previous.Scope)))
                     Remove(shortcuts, existing, id);
+                continue;
+            }
+
+            if (game.IsSelected && library?.Contains(game) == true)
+            {
+                _changes.Native.Add(requested);
+                // Only a unique, recorded source plus the SteamSync tag proves we own this entry.
+                // Reversible hiding preserves the ID, manual launch edits and artwork after refunds.
+                if (existing != null && previous?.Source != null &&
+                    (isSourceEnabled == null || isSourceEnabled(previous.Source, previous.Scope)))
+                    Hide(existing, previous);
                 continue;
             }
 

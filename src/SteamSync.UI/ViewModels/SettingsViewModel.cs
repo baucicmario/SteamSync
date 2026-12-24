@@ -15,6 +15,11 @@ namespace SteamSync.UI.ViewModels;
 public partial class SettingsViewModel : ViewModelBase
 {
     private readonly SettingsStore _store;
+    public event Action? Saved;
+    public string OwnershipStatus => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("STEAMSYNC_STEAM_WEB_API_KEY"))
+        ? "Native Steam ownership checks are off. Set STEAMSYNC_STEAM_WEB_API_KEY and restart SteamSync to enable them."
+        : "Steam Web API key detected. Sync checks ownership for each selected profile. See Logs for unavailable libraries.";
+
     public ObservableCollection<SteamProfileChoice> Profiles { get; } = new();
     public ObservableCollection<LauncherPriorityItem> LauncherPriority { get; } = new();
 

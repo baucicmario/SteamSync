@@ -30,7 +30,9 @@
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">
           <TextBlock Text="API Integration" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
-          <TextBlock Text="SteamGridDB API Key (Required for artwork):" Foreground="#9e9ea8" FontSize="13"/>
+          <TextBlock Text="{Binding OwnershipStatus}" TextWrapping="Wrap" Foreground="#b8b8c5"/>
+          <HyperlinkButton Content="Steam Web API key for ownership checks" NavigateUri="https://steamcommunity.com/dev/apikey"/>
+          <HyperlinkButton Content="Get a free SteamGridDB API key for artwork" NavigateUri="https://www.steamgriddb.com/profile/preferences/api"/>
           <TextBox Text="{Binding SteamGridDbApiKey}" PasswordChar="*" PlaceholderText="Paste Bearer token here..." CornerRadius="6"/>
           <CheckBox IsChecked="{Binding ShowMatchReviewPrompt, Mode=TwoWay}"
                     Content="Show a reminder when game matches need review"/>

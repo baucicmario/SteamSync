@@ -42,7 +42,8 @@ public sealed partial class MediaService : IDisposable
     private static ParallelOptions Batch(CancellationToken ct) =>
         new() { MaxDegreeOfParallelism = 6, CancellationToken = ct };
 
-    public Task EnrichAsync(IReadOnlyList<DetectedGame> games, CancellationToken ct = default, bool retryUnmatched = false) =>
+    public Task EnrichAsync(IReadOnlyList<DetectedGame> games, CancellationToken ct = default,
+        bool retryUnmatched = false, bool requireStoreId = false) =>
         Parallel.ForEachAsync(games, Batch(ct), async (game, token) =>
         {
             if (game.ManualMatchId is > 0)
@@ -54,7 +55,7 @@ public sealed partial class MediaService : IDisposable
             if (game.StoreChecked || game.RetryAfterUtc <= DateTime.UtcNow) game.RetryAfterUtc = null;
             bool needsIdentity = _http.CanSearch && game.ManualMatchId == null;
             if (!game.StoreChecked && game.RetryAfterUtc == null &&
-                (needsIdentity || game.OfficialSteamAppId is > 0 || !local && game.ManualVR == null))
+                (requireStoreId || needsIdentity || game.OfficialSteamAppId is > 0 || !local && game.ManualVR == null))
             {
                 try { await ResolveStoreAsync(game, token); }
                 catch (Exception ex) when (IsProviderFailure(ex, token))

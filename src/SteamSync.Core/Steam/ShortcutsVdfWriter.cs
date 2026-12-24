@@ -45,7 +45,7 @@ public static class ShortcutsVdfWriter
     }
 
     internal static void Replace(string path, byte[]? before, byte[] after,
-        Action<string, string, string>? replace = null)
+        Action<string, string, string>? replace = null, ISteamProcess? steam = null)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool committing = false;
@@ -58,6 +58,8 @@ public static class ShortcutsVdfWriter
                 throw new IOException("Staged shortcuts.vdf differs from the intended output.");
             ShortcutsVdfParser.Parse(staged);
             FinishBackup(path, null); // Never overwrite an unresolved conflict.
+            if (steam?.IsRunning() == true)
+                throw new IOException("Steam started while staging shortcuts. Retry after Steam exits.");
             if (before == null)
             {
                 if (File.Exists(path)) throw new IOException("Steam created shortcuts.vdf during sync.");
@@ -74,7 +76,8 @@ public static class ShortcutsVdfWriter
             (replace ?? File.Replace)(temp, path, path + ".steamsync.displaced");
             FinishBackup(path, Convert.ToHexString(SHA256.HashData(before)), required: true);
         }
-        catch (Exception ex) when (!committing && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (!committing && ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             throw new BeforeCommitException(ex);
         }

@@ -104,7 +104,7 @@ public sealed class SteamProcessManager(string steamRoot) : ISteamProcess
         {
             if (targets.Count == 0) return true;
             logger.Log("ForceSync", "Requesting Steam shutdown.");
-            using var request = Process.Start(new ProcessStartInfo(_executable, "-shutdown") { UseShellExecute = false });
+            using var request = Process.Start(StartInfo("-shutdown"));
             // Wait on the verified clients. Never kill a replacement client that starts in the meantime.
             if (!await WaitForExitAsync(targets, 15))
             {
@@ -135,11 +135,18 @@ public sealed class SteamProcessManager(string steamRoot) : ISteamProcess
         catch (OperationCanceledException) when (timeout.IsCancellationRequested) { return false; }
     }
 
+    private ProcessStartInfo StartInfo(string arguments)
+    {
+        var info = new ProcessStartInfo(_executable, arguments) { UseShellExecute = false };
+        info.Environment.Remove(SteamOwnership.KeyVariable);
+        return info;
+    }
+
     public bool Launch(SyncLogger logger)
     {
         if (IsRunning()) return true;
         logger.Log("ForceSync", "Relaunching Steam.");
-        using var process = Process.Start(new ProcessStartInfo(_executable) { UseShellExecute = false });
+        using var process = Process.Start(StartInfo(""));
         return process != null;
     }
 }

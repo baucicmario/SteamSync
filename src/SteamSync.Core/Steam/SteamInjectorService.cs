@@ -5,7 +5,8 @@ using System.ComponentModel;
 namespace SteamSync.Core.Steam;
 
 /// <summary>Syncs only the requested profiles. Unchecked or deleted managed shortcuts from enabled sources are removed.</summary>
-public sealed class SteamInjectorService(SyncLogger? logger = null, string? steamRoot = null, ISteamProcess? process = null)
+public sealed class SteamInjectorService(SyncLogger? logger = null, string? steamRoot = null, ISteamProcess? process = null,
+    SteamOwnership? ownership = null)
 {
     public const string SteamSyncTag = "SteamSync";
     public const string InstalledTag = "Installed";
@@ -45,6 +46,19 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
         }
         if (paths.Count == 0) return result;
 
+        // Resolve ownership before Force Sync stops Steam. Never hold a profile mutex across an await.
+        var libraries = new Dictionary<string, SteamOwnership.Library>();
+        if (ownership?.Enabled == true && games.Any(g => g.IsSelected && g.OfficialSteamAppId is > 0))
+        {
+            foreach (var id in paths.Keys)
+            {
+                var snapshot = await ownership.ReadAsync(id, token);
+                if (snapshot.Stale) result.Messages.Add($"Steam profile {id}: using cached ownership during a temporary Steam Web API failure.");
+                if (snapshot.Owned != null) libraries.Add(id, snapshot.Owned);
+                else result.Messages.Add($"Steam profile {id}: ownership unavailable. Check your Steam Web API key, privacy and connection. Continuing without filtering.");
+            }
+        }
+
         var steam = process ?? new SteamProcessManager(root);
         token.ThrowIfCancellationRequested();
         bool restart = false;
@@ -72,7 +86,11 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
                 try
                 {
                     var profile = new ShortcutProfile(path);
-                    var updates = profile.Sync(games, includeUninstalled, steam, token, isSourceEnabled);
+                    var updates = profile.Sync(games, includeUninstalled, steam, token, isSourceEnabled,
+                        libraries.GetValueOrDefault(id));
+                    result.NativeAppIds.Add(id, updates.Native);
+                    if (updates.Native.Count > 0)
+                        result.Messages.Add($"Steam profile {id}: skipped {updates.Native.Count} games already owned on Steam.");
                     result.ChangedAppIds.UnionWith(updates.ChangedAppIds);
                     result.ProfileAppIds.Add(id, updates.Ids);
                     result.SyncedAppIds.Add(id, updates.Ids.Keys.ToHashSet());
@@ -126,6 +144,7 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
 
 public sealed class SyncResult
 {
+    public bool ShortcutsDeferred { get; internal set; }
     public int ShortcutsAdded { get; internal set; }
     public int ShortcutsUpdated { get; internal set; }
     public int ShortcutsRemoved { get; internal set; }
@@ -133,6 +152,8 @@ public sealed class SyncResult
     public int FilesWritten { get; internal set; }
     public List<string> SuccessfulProfiles { get; } = [];
     public Dictionary<string, HashSet<uint>> SyncedAppIds { get; } = [];
+    /// <summary>Requested shortcut IDs suppressed for each profile due to native Steam ownership.</summary>
+    public Dictionary<string, HashSet<uint>> NativeAppIds { get; } = [];
     /// <summary>Requested library ID to actual Steam shortcut ID for each committed profile.</summary>
     public Dictionary<string, Dictionary<uint, uint>> ProfileAppIds { get; } = [];
     public List<string> Messages { get; } = [];

@@ -9,8 +9,11 @@ namespace SteamSync.Core;
 
 /// <summary>One desktop operation. Call on a worker, with no bound UI objects or open DB transaction during HTTP.</summary>
 public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMessageHandler? handler = null,
-    ISteamProcess? process = null)
+    ISteamProcess? process = null, SteamOwnership? ownership = null)
 {
+    private readonly SteamOwnership? _ownership = ownership ??
+        (handler == null && process == null ? new SteamOwnership() : null);
+
     public int CacheWrites { get; private set; }
     public int GridWrites { get; private set; }
     public int VariantsGenerated { get; private set; }
@@ -157,7 +160,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         bool retryUnmatched = false)
     {
         var before = games.Select(MediaState.From).ToArray();
-        try { await media.EnrichAsync(games, ct, retryUnmatched); }
+        try { await media.EnrichAsync(games, ct, retryUnmatched, requireStoreId: _ownership?.Enabled == true); }
         finally { SaveChanges(games, before); }
     }
 
@@ -230,15 +233,19 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             VariantsGenerated = media.VariantsGenerated;
             foreach (var game in selected)
             {
-                bool synced = profiles.All(p => result.SyncedAppIds.TryGetValue(p, out var ids) && ids.Contains(game.SteamAppId));
-                game.ArtworkCached = complete[game.Id] && synced && profiles.All(available.Contains);
+                bool Native(string profile) => result.NativeAppIds.TryGetValue(profile, out var native)
+                    && native.Contains(game.SteamAppId);
+                if (profiles.All(Native)) continue;
+                bool synced = profiles.All(p => Native(p) ||
+                    result.SyncedAppIds.TryGetValue(p, out var ids) && ids.Contains(game.SteamAppId));
+                game.ArtworkCached = complete[game.Id] && synced && profiles.All(p => Native(p) || available.Contains(p));
                 if (synced && result.ChangedAppIds.Contains(game.SteamAppId)) game.LastSynced = DateTime.UtcNow;
             }
             SaveChanges(selected, before);
         }
 
         progress?.Report("Checking shortcuts…");
-        var injector = new SteamInjectorService(logger, root, process);
+        var injector = new SteamInjectorService(logger, root, process, _ownership);
         bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings);
         var sync = force
             ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork, SourceEnabled)
