@@ -146,11 +146,20 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
         foreach (var removed in removedIds) entries.Remove(removed);
         var liveIds = new HashSet<uint>();
         foreach (var record in liveState.Adds)
-            if (record.Actual is uint id && !entries.ContainsKey(id) && shortcuts[id].Count() == 1 &&
+            if (record.Actual is uint id && shortcuts[id].Count() == 1 &&
                 Matches(shortcuts[id].First(), record.Target))
             {
-                entries.Add(id, record.Target);
-                liveIds.Add(id);
+                if (!entries.TryGetValue(id, out var existing))
+                {
+                    entries.Add(id, record.Target);
+                    liveIds.Add(id);
+                }
+                else if (string.Equals(existing.Source, record.Target.Source, StringComparison.OrdinalIgnoreCase) &&
+                    liveState.Removes.Any(r => r.Id == id && string.Equals(r.Source, record.Target.Source, StringComparison.OrdinalIgnoreCase)))
+                {
+                    entries[id] = record.Target;
+                    liveIds.Add(id);
+                }
             }
         var sources = PresentSources(entries, shortcuts);
         foreach (var group in selected.GroupBy(g => g.SteamAppId))

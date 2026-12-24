@@ -515,4 +515,249 @@ public sealed class LiveShortcutTests : IDisposable, ISteamProcess
         Assert.Equal(8, repaints.Count);
         Assert.All(repaints, r => Assert.Equal(Actual, r.Id));
     }
+
+    private DetectedGame SeedCommittedGreyedOut(string initialTag, bool manualHidden = false,
+        string? steamTitle = null, string? customPlayExe = null, string? customPlayArgs = null)
+    {
+        var game = new DetectedGame
+        {
+            Title = "Fixture 00001", SourceTitle = "Fixture 00001",
+            Platform = "EA", SourcePlatform = "EA", SourceId = "Origin.OFR.50.0001",
+            IsOwned = true, IsInstalled = false, IsInstalling = initialTag == "Installing",
+            IsSelected = true, SteamAppId = 0x80001234,
+            InstallExe = @"C:\Windows\explorer.exe",
+            InstallArguments = "\"origin2://game/launch?offerIds=Origin.OFR.50.0001&autoDownload=1\"",
+            ExePath = @"C:\Windows\explorer.exe",
+            StartDir = @"C:\Windows",
+            LaunchArguments = "\"origin2://game/launch?offerIds=Origin.OFR.50.0001&autoDownload=1\""
+        };
+        using (var db = _workflow.OpenDatabase())
+        {
+            var repo = new GameRepository(db);
+            repo.ClearAll();
+            repo.Insert(game);
+        }
+
+        ShortcutsVdfWriter.Write(_path, [new SteamShortcut
+        {
+            AppId = Actual,
+            AppName = steamTitle ?? game.Title,
+            Exe = $"\"{game.InstallExe}\"",
+            StartDir = $"\"{game.StartDir}\"",
+            LaunchOptions = game.InstallArguments,
+            IsHidden = manualHidden,
+            Tags = ["SteamSync", initialTag]
+        }]);
+        var journal = new
+        {
+            Before = "missing",
+            After = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(_path))),
+            Entries = new Dictionary<uint, object>
+            {
+                [Actual] = new
+                {
+                    Source = "EA:Origin.OFR.50.0001",
+                    HiddenByUs = false,
+                    Title = game.Title,
+                    Exe = $"\"{game.InstallExe}\"",
+                    StartDir = $"\"{game.StartDir}\"",
+                    Arguments = game.InstallArguments,
+                    Vr = 0u,
+                    CustomPlay = customPlayExe == null ? null : new
+                    {
+                        Exe = $"\"{customPlayExe}\"",
+                        StartDir = $"\"{Path.GetDirectoryName(customPlayExe)}\"",
+                        Arguments = customPlayArgs ?? ""
+                    }
+                }
+            }
+        };
+        File.WriteAllText(_path + ".steamsync.json", System.Text.Json.JsonSerializer.Serialize(journal));
+        return game;
+    }
+
+    private sealed class FixedDetector(DetectedGame game) : DetectorStatus, IGameDetector
+    {
+        public string Name => "EA Fixture";
+        public string PlatformId => "EA";
+        public Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
+        {
+            StartScan(cancellationToken);
+            InventoryRead = true;
+            return Task.FromResult<IReadOnlyList<DetectedGame>>([game]);
+        }
+    }
+
+    [Theory]
+    [InlineData(2147483650u, "Uninstalled")]
+    [InlineData(2147483649u, "Uninstalled")]
+    [InlineData(2147483650u, "Installing")]
+    public async Task GreyedOutShortcutTransitionsToInstalledLiveWithColorArtwork(uint newId, string initialTag)
+    {
+        _settings.Save(s => s.SteamGridDbApiKey = "fixture");
+        var seeded = SeedCommittedGreyedOut(initialTag);
+        var gameDir = _root.CreateSubdirectory("ea-game");
+        var exePath = Path.Combine(gameDir.FullName, "Game.exe");
+        File.WriteAllBytes(exePath, [1, 2]);
+        var repaints = new List<(uint Id, int Slot)>();
+        using var socket = new SteamArtworkRefreshTests.ScriptedSocket(
+            ("""{"id":1,"result":{"result":{"value":true}}}""", WebSocketMessageType.Text, true),
+            ("{\"id\":2,\"result\":{\"result\":{\"value\":" + newId + "}}}", WebSocketMessageType.Text, true));
+        var workflow = new LibraryWorkflow(_root.FullName, _log, _fixture, this)
+        {
+            LiveSessionFactory = () => new SteamArtworkRefresh(_log, () => _active,
+                (id, slot, _, _) => { repaints.Add((id, slot)); return Task.FromResult(true); },
+                _ => Task.FromResult<WebSocket>(socket))
+        };
+
+        // Generate B&W artwork for the committed greyed-out shortcut first.
+        _settings.Save(s => s.IncludeUninstalledGames = true);
+        var beforeSync = await workflow.SyncAsync(_settings.Current, false, default);
+        Assert.Empty(beforeSync.Errors);
+        var grid = SteamPathResolver.GetGridPath("1", _root.FullName)!;
+        var posterPath = Directory.GetFiles(grid, $"{Actual}p.*").Single();
+        var bwBytes = File.ReadAllBytes(posterPath);
+        repaints.Clear();
+
+        var installedService = new GameDetectionService(_log);
+        installedService.RegisterDetector(new FixedDetector(new DetectedGame
+        {
+            Title = seeded.Title, SourceTitle = seeded.Title,
+            Platform = "EA", SourcePlatform = "EA", SourceId = seeded.SourceId,
+            IsOwned = true, IsInstalled = true, IsInstalling = false,
+            ExePath = exePath, StartDir = gameDir.FullName, LaunchArguments = ""
+        }));
+        var discovered = Assert.Single(await workflow.DiscoverAsync(_settings.Current, false, null, default, installedService));
+        Assert.True(discovered.IsInstalled);
+
+        var liveMsg = await workflow.TryAddDetectedAsync(_settings.Current, default);
+        Assert.Contains("Steam removed 1 live shortcut", liveMsg);
+        Assert.Contains("Steam added 1 live shortcut", liveMsg);
+        Assert.Equal(2, socket.Requests.Count);
+        Assert.Contains("RemoveShortcut", socket.Requests[0]);
+        Assert.Contains("AddShortcut", socket.Requests[1]);
+        Assert.Contains("new Set([])", socket.Requests[1]);
+
+        var artMsg = await workflow.SyncLiveArtworkAsync(_settings.Current, default, enrich: true);
+        Assert.Contains("artwork file", artMsg);
+        Assert.Equal(4, repaints.Count);
+        Assert.All(repaints, r => Assert.Equal(newId, r.Id));
+        if (newId == Actual)
+            Assert.NotEqual(bwBytes, File.ReadAllBytes(posterPath));
+
+        var replaced = new SteamShortcut
+        {
+            AppId = newId, AppName = seeded.Title, Exe = $"\"{exePath}\"",
+            StartDir = $"\"{gameDir.FullName}\"", LaunchOptions = "", Tags = []
+        };
+        if (newId == Actual)
+            ShortcutsVdfWriter.Write(_path, [replaced]);
+        else
+            ShortcutsVdfWriter.Write(_path, [ShortcutsVdfParser.Parse(_path).Single(), replaced]);
+
+        _running = false;
+        var closed = await workflow.SyncAsync(_settings.Current, false, default);
+        Assert.Empty(closed.Errors);
+        var final = Assert.Single(ShortcutsVdfParser.Parse(_path));
+        Assert.Equal(newId, final.AppId);
+        Assert.True(final.IsManagedBySteamSync);
+        Assert.Contains("Installed", final.Tags);
+        Assert.DoesNotContain("Uninstalled", final.Tags);
+        Assert.DoesNotContain("Installing", final.Tags);
+        Assert.False(File.Exists(_path + ".steamsync.live"));
+    }
+
+    [Fact]
+    public async Task LiveReplaceProtectsInstalledRenamedHiddenAndConflictingShortcuts()
+    {
+        var gameDir = _root.CreateSubdirectory("ea-safe");
+        var exePath = Path.Combine(gameDir.FullName, "Game.exe");
+        File.WriteAllBytes(exePath, [1, 2]);
+        var installed = new DetectedGame
+        {
+            Title = "Fixture 00001", SourceTitle = "Fixture 00001",
+            Platform = "EA", SourcePlatform = "EA", SourceId = "Origin.OFR.50.0001",
+            IsOwned = true, IsInstalled = true, IsSelected = true,
+            SteamAppId = 0x80001234, ExePath = exePath, StartDir = gameDir.FullName
+        };
+        var service = new GameDetectionService(_log);
+        service.RegisterDetector(new FixedDetector(installed));
+
+        // 1. Renamed in Steam
+        SeedCommittedGreyedOut("Uninstalled", steamTitle: "Renamed In Steam");
+        await _workflow.DiscoverAsync(_settings.Current, false, null, default, service);
+        Assert.Contains("shortcut name changed", await _workflow.TryAddDetectedAsync(_settings.Current, default));
+        Assert.Empty(_socket.Requests);
+
+        // 2. Manually hidden in Steam
+        SeedCommittedGreyedOut("Uninstalled", manualHidden: true);
+        await _workflow.DiscoverAsync(_settings.Current, false, null, default, service);
+        Assert.Null(await _workflow.TryAddDetectedAsync(_settings.Current, default));
+        Assert.Empty(_socket.Requests);
+
+        // 3. Already Installed committed shortcut
+        SeedCommittedGreyedOut("Installed");
+        await _workflow.DiscoverAsync(_settings.Current, false, null, default, service);
+        Assert.Null(await _workflow.TryAddDetectedAsync(_settings.Current, default));
+        Assert.Empty(_socket.Requests);
+
+        // 4. Conflicting user shortcut with same title (must not remove before checking conflict)
+        SeedCommittedGreyedOut("Uninstalled");
+        await _workflow.DiscoverAsync(_settings.Current, false, null, default, service);
+        var rows = ShortcutsVdfParser.Parse(_path);
+        rows.Add(new SteamShortcut { AppId = 0x80009999, AppName = "Fixture 00001", Exe = @"C:\Other\x.exe" });
+        ShortcutsVdfWriter.Write(_path, rows);
+        Assert.Contains("similar shortcut already exists", await _workflow.TryAddDetectedAsync(_settings.Current, default));
+        Assert.Empty(_socket.Requests);
+    }
+
+    [Fact]
+    public async Task RunningSyncReplacesGreyedOutShortcutAndPreservesCustomPlay()
+    {
+        var gameDir = _root.CreateSubdirectory("ea-custom");
+        var defaultExe = Path.Combine(gameDir.FullName, "Game.exe");
+        var customExe = Path.Combine(gameDir.FullName, "CustomLauncher.exe");
+        File.WriteAllBytes(defaultExe, [1, 2]);
+        File.WriteAllBytes(customExe, [1, 2]);
+        var seeded = SeedCommittedGreyedOut("Uninstalled", customPlayExe: customExe, customPlayArgs: "-skip");
+        using var socket = new SteamArtworkRefreshTests.ScriptedSocket(
+            ("""{"id":1,"result":{"result":{"value":true}}}""", WebSocketMessageType.Text, true),
+            ("""{"id":2,"result":{"result":{"value":2147483650}}}""", WebSocketMessageType.Text, true));
+        var workflow = CreateScriptedWorkflow(socket);
+
+        var service = new GameDetectionService(_log);
+        service.RegisterDetector(new FixedDetector(new DetectedGame
+        {
+            Title = seeded.Title, SourceTitle = seeded.Title,
+            Platform = "EA", SourcePlatform = "EA", SourceId = seeded.SourceId,
+            IsOwned = true, IsInstalled = true, IsInstalling = false,
+            ExePath = defaultExe, StartDir = gameDir.FullName, LaunchArguments = ""
+        }));
+        await workflow.DiscoverAsync(_settings.Current, false, null, default, service);
+
+        var runningSync = await workflow.SyncAsync(_settings.Current, false, default);
+        Assert.Empty(runningSync.Errors);
+        Assert.Equal(1, runningSync.ShortcutsRemoved);
+        Assert.Equal(1, runningSync.ShortcutsAdded);
+        Assert.Equal(2, socket.Requests.Count);
+        Assert.Contains("CustomLauncher.exe", socket.Requests[1]);
+        Assert.Contains("-skip", socket.Requests[1]);
+
+        ShortcutsVdfWriter.Write(_path, [
+            ShortcutsVdfParser.Parse(_path).Single(),
+            new SteamShortcut
+            {
+                AppId = 0x80000002, AppName = seeded.Title,
+                Exe = $"\"{customExe}\"", StartDir = $"\"{gameDir.FullName}\"", LaunchOptions = "-skip", Tags = []
+            }
+        ]);
+        _running = false;
+        var closed = await workflow.SyncAsync(_settings.Current, false, default);
+        Assert.Empty(closed.Errors);
+        var final = Assert.Single(ShortcutsVdfParser.Parse(_path));
+        Assert.Equal(0x80000002u, final.AppId);
+        Assert.Contains("CustomLauncher.exe", final.Exe);
+        Assert.Equal("-skip", final.LaunchOptions);
+        Assert.Contains("Installed", final.Tags);
+    }
 }

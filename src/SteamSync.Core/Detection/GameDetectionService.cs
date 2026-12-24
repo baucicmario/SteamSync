@@ -19,6 +19,7 @@ public class GameDetectionService
     public int CacheHits { get; private set; }
     public IReadOnlyCollection<string> CompletedSources { get; private set; } = [];
     public IReadOnlyCollection<string> IncompleteSources { get; private set; } = [];
+    internal IReadOnlyList<string> RegisteredPlatforms => _detectors.Select(d => d.PlatformId).ToArray();
 
     public GameDetectionService(SyncLogger? logger = null)
     {

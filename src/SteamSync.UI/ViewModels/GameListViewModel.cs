@@ -114,6 +114,7 @@ public partial class GameListViewModel : ViewModelBase
             Filter();
             StatusMessage = $"Could not save uninstalled preference. {ex.Message}";
         }
+        EnsureMonitor();
     }
 
     private void Display(List<DetectedGame> games, bool promptForReview = false)
@@ -124,6 +125,7 @@ public partial class GameListViewModel : ViewModelBase
         Filter();
         IsReviewPromptVisible = promptForReview && _settings.Current.ShowMatchReviewPrompt &&
             Games.Any(g => g.NeedsMatchReview);
+        EnsureMonitor();
     }
 
     private void Filter()
@@ -165,6 +167,7 @@ public partial class GameListViewModel : ViewModelBase
     {
         foreach (var game in games)
             _unsaved[game.Id] = (game.Id, game.IsSelected, game.ManualVR);
+        EnsureMonitor();
         if (_pending.IsCompleted) _ = ReportSaveErrorAsync(_pending = FlushPreferencesAsync());
     }
 
@@ -203,8 +206,7 @@ public partial class GameListViewModel : ViewModelBase
     public async Task ShutdownAsync()
     {
         _closing = true;
-        _monitor?.Dispose();
-        _monitor = null;
+        StopMonitor();
         _schedule?.Cancel();
         _active?.Cancel();
         await _loop;

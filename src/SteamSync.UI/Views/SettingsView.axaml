@@ -38,7 +38,7 @@
           <TextBlock Text="{Binding AutomationMessage}" TextWrapping="Wrap" Foreground="#a8cbff"/>
           <CheckBox IsChecked="{Binding WatchChanges, Mode=TwoWay}" IsEnabled="{Binding AutoSyncEnabled}"
                     Content="Preview for this session · Detect local changes between checks"/>
-          <TextBlock Text="Watches Epic, GOG and Ubisoft inventories and custom folder roots. Live additions can run on detection. Full sync stays on schedule. Gaming impact is unverified."
+          <TextBlock Text="Watches Epic, GOG, Ubisoft, EA, Battle.net and Rockstar inventories plus custom folder roots. Live additions/replacements can run on detection. Full sync stays on schedule. Gaming impact is unverified."
                      TextWrapping="Wrap" Foreground="#b8b8c5"/>
           <StackPanel Orientation="Horizontal" Spacing="12" IsEnabled="{Binding AutoSyncEnabled}">
             <TextBlock Text="Check every (minutes)" VerticalAlignment="Center"/>

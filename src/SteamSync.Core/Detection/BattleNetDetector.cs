@@ -272,7 +272,7 @@ public class BattleNetDetector : DetectorStatus, IGameDetector
         "kelp", "corn", "nina", "btlr"
     };
 
-    private static readonly string[] ProductDbPaths = new[]
+    internal static readonly string[] ProductDbPaths = new[]
     {
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Battle.net", "Agent", "product.db"),
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Battle.net", "Agent", "data", "product.db"),

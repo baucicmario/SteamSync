@@ -125,4 +125,122 @@ public class BackgroundTests(Xunit.Abstractions.ITestOutputHelper output)
         }
         finally { root.Delete(true); }
     }
+
+    [Fact]
+    public async Task WatchSupportsSubdirectoriesAndCustomAcceptFilter()
+    {
+        var root = Directory.CreateTempSubdirectory("SteamSync-SubWatch-");
+        try
+        {
+            var nested = root.CreateSubdirectory("nested");
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var watch = new InventoryWatch(root.FullName, "*",
+                () => changed.TrySetResult(), ex => changed.TrySetException(ex),
+                includeSubdirectories: true,
+                accept: path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                                path.EndsWith(".mfst", StringComparison.OrdinalIgnoreCase));
+            var tmp = Path.Combine(nested.FullName, "manifest.tmp");
+            File.WriteAllText(tmp, "{}");
+            await Task.Delay(150);
+            Assert.False(changed.Task.IsCompleted);
+            File.Move(tmp, Path.Combine(nested.FullName, "manifest.json"));
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task CreateDetectionRegistersNewLaunchersAndOnlySourcesFiltersCustomRoots()
+    {
+        var root = Directory.CreateTempSubdirectory("SteamSync-Scope-");
+        try
+        {
+            var a = root.CreateSubdirectory("a").FullName;
+            var b = root.CreateSubdirectory("b").FullName;
+            var settings = new AppSettings
+            {
+                DetectEpic = false, DetectGog = false, DetectUbisoft = false,
+                DetectEa = true, DetectBattleNet = false, DetectRockstar = true,
+                CustomScanDirectories = [a, b]
+            };
+            await using var log = new SyncLogger(false);
+            var service = InventoryMonitor.CreateDetection(settings, log, ["EA", "BattleNet", "Rockstar", a]);
+            var names = service.RegisteredPlatforms;
+            Assert.Contains("EA", names);
+            Assert.Contains("Rockstar", names);
+            Assert.DoesNotContain("BattleNet", names);
+            Assert.Contains("Custom", names);
+
+            var ready = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var monitor = new InventoryMonitor(settings, log, batch => ready.TrySetResult(batch), onlySources: [a]);
+            await monitor.Started;
+            File.WriteAllText(Path.Combine(b, "ignored.txt"), "x");
+            await Task.Delay(250);
+            File.WriteAllText(Path.Combine(a, "trigger.txt"), "x");
+            var batch = await ready.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Assert.Equal(a, Assert.Single(batch));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task PendingInstallAutoWatchTracksOnlyCheckedEligibleSources()
+    {
+        var root = Directory.CreateTempSubdirectory("SteamSync-PendingWatch-");
+        try
+        {
+            var settings = new SteamSync.Core.Data.SettingsStore(Path.Combine(root.FullName, "settings.json"));
+            settings.Save(s =>
+            {
+                s.AutoSyncEnabled = false;
+                s.IncludeUninstalledGames = true;
+                s.DetectEpic = s.DetectGog = s.DetectUbisoft = s.DetectXbox = false;
+                s.DetectEa = true;
+                s.DetectBattleNet = true;
+                s.DetectRockstar = true;
+            });
+            await using var log = new SyncLogger(false);
+            var workflow = new LibraryWorkflow(root.FullName, log);
+            using (var db = workflow.OpenDatabase())
+            {
+                var repo = new SteamSync.Core.Data.GameRepository(db);
+                repo.Insert(new DetectedGame
+                {
+                    Title = "Uninstalled EA", Platform = "EA", SourcePlatform = "EA", SourceId = "Origin.OFR.50.0001",
+                    IsOwned = true, IsInstalled = false, IsSelected = false
+                });
+                repo.Insert(new DetectedGame
+                {
+                    Title = "Installing BNet", Platform = "BattleNet", SourcePlatform = "BattleNet", SourceId = "PRO",
+                    IsOwned = true, IsInstalled = false, IsInstalling = true, IsSelected = false
+                });
+            }
+            var vm = new SteamSync.UI.ViewModels.GameListViewModel(settings, root.FullName, log, workflow);
+            vm.ConfigureAutomation();
+            await vm.LoadAsync();
+            Assert.Equal("", vm.MonitorKey);
+
+            var ea = vm.Games.Single(g => g.Platform == "EA");
+            var bnet = vm.Games.Single(g => g.Platform == "BattleNet");
+            ea.IsSelected = true;
+            Assert.Equal("pending:EA", vm.MonitorKey);
+
+            bnet.IsSelected = true;
+            Assert.Equal("pending:BattleNet,EA", vm.MonitorKey);
+
+            vm.IncludeUninstalledGames = false;
+            Assert.Equal("pending:BattleNet", vm.MonitorKey);
+
+            vm.PauseMonitoring(true);
+            Assert.Equal("", vm.MonitorKey);
+
+            vm.PauseMonitoring(false);
+            Assert.Equal("pending:BattleNet", vm.MonitorKey);
+
+            bnet.IsSelected = false;
+            Assert.Equal("", vm.MonitorKey);
+            await vm.ShutdownAsync();
+        }
+        finally { root.Delete(true); }
+    }
 }

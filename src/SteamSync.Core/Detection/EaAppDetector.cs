@@ -16,7 +16,7 @@ public class EaAppDetector : DetectorStatus, IGameDetector
     public string Name => "EA App";
     public string PlatformId => "EA";
 
-    private static readonly string[] ManifestSearchPaths = new[]
+    internal static readonly string[] ManifestSearchPaths = new[]
     {
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "EA Desktop", "InstallData"),
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Electronic Arts", "EA Desktop", "InstallData"),

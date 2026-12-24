@@ -8,10 +8,12 @@ public sealed class InventoryWatch : IDisposable
 {
     private readonly Action _changed;
     private readonly Action<Exception> _error;
+    private readonly Func<string, bool>? _accept;
     private FileSystemWatcher? _watcher;
     private int _disposed;
 
-    public InventoryWatch(string directory, string filter, Action changed, Action<Exception> error, bool namesOnly = false)
+    public InventoryWatch(string directory, string filter, Action changed, Action<Exception> error,
+        bool namesOnly = false, bool includeSubdirectories = false, Func<string, bool>? accept = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(filter);
@@ -20,13 +22,14 @@ public sealed class InventoryWatch : IDisposable
 
         _changed = changed;
         _error = error;
+        _accept = accept;
 
         FileSystemWatcher? watcher = null;
         try
         {
             watcher = new FileSystemWatcher(directory, filter)
             {
-                IncludeSubdirectories = false,
+                IncludeSubdirectories = includeSubdirectories,
                 NotifyFilter = namesOnly
                     ? NotifyFilters.FileName | NotifyFilters.DirectoryName
                     : NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
@@ -64,6 +67,8 @@ public sealed class InventoryWatch : IDisposable
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
+        if (_accept != null && !_accept(e.FullPath))
+            return;
 
         _changed();
     }
@@ -71,6 +76,8 @@ public sealed class InventoryWatch : IDisposable
     private void OnRenamed(object sender, RenamedEventArgs e)
     {
         if (Volatile.Read(ref _disposed) != 0)
+            return;
+        if (_accept != null && !_accept(e.FullPath) && !_accept(e.OldFullPath))
             return;
 
         _changed();

@@ -61,7 +61,7 @@ public class RockstarDetector : DetectorStatus, IGameDetector
         "Redistributable",
     };
 
-    private static readonly string LocalAppDataPath = Path.Combine(
+    internal static readonly string LocalAppDataPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rockstar Games", "Launcher");
 
     private static readonly string ProgramDataPath = Path.Combine(

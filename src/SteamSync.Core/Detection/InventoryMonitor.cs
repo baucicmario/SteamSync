@@ -19,13 +19,47 @@ public sealed class InventoryMonitor : IDisposable
 
     internal Task Started { get; }
 
-    public InventoryMonitor(AppSettings settings, SyncLogger log, Action<string[]> ready)
+    private static readonly (RegistryKey Root, string Path)[] EaRegistryKeys =
+    [
+        (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Origin Games"),
+        (Registry.LocalMachine, @"SOFTWARE\Origin Games"),
+        (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Electronic Arts"),
+        (Registry.LocalMachine, @"SOFTWARE\Electronic Arts"),
+        (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\EA Games"),
+        (Registry.LocalMachine, @"SOFTWARE\EA Games")
+    ];
+
+    private static readonly (RegistryKey Root, string Path)[] BattleNetRegistryKeys =
+    [
+        (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Blizzard Entertainment"),
+        (Registry.LocalMachine, @"SOFTWARE\Blizzard Entertainment"),
+        (Registry.CurrentUser, @"Software\Blizzard Entertainment")
+    ];
+
+    private static readonly (RegistryKey Root, string Path)[] RockstarRegistryKeys =
+    [
+        (Registry.LocalMachine, @"SOFTWARE\Rockstar Games"),
+        (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Rockstar Games"),
+        (Registry.CurrentUser, @"SOFTWARE\Rockstar Games"),
+        (Registry.CurrentUser, @"SOFTWARE\WOW6432Node\Rockstar Games")
+    ];
+
+    public InventoryMonitor(AppSettings settings, SyncLogger log, Action<string[]> ready,
+        IReadOnlyCollection<string>? onlySources = null)
     {
         _log = log;
         _ready = ready;
         _timer = new Timer(Flush);
-        bool epic = settings.DetectEpic, gog = settings.DetectGog, ubisoft = settings.DetectUbisoft;
-        var roots = settings.CustomScanDirectories.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var filter = onlySources == null ? null : new HashSet<string>(onlySources, StringComparer.OrdinalIgnoreCase);
+        bool Wants(string source) => filter == null || filter.Contains(source);
+        bool epic = settings.DetectEpic && Wants("Epic");
+        bool gog = settings.DetectGog && Wants("GOG");
+        bool ubisoft = settings.DetectUbisoft && Wants("Ubisoft");
+        bool ea = settings.DetectEa && Wants("EA");
+        bool battleNet = settings.DetectBattleNet && Wants("BattleNet");
+        bool rockstar = settings.DetectRockstar && Wants("Rockstar");
+        var roots = settings.CustomScanDirectories.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(Wants).ToArray();
         Started = Task.Run(() =>
         {
             if (epic)
@@ -38,10 +72,38 @@ public sealed class InventoryMonitor : IDisposable
                 }
                 catch (Exception ex) { Failed(ex); }
             }
-            if (gog) Subscribe(() => new RegistryWatch(GogDetector.RegistryPath, () => Signal("GOG"), Failed));
+            if (gog) Subscribe(() => new RegistryWatch(Registry.LocalMachine, GogDetector.RegistryPath, () => Signal("GOG"), Failed));
             if (ubisoft)
                 foreach (var path in new[] { UbisoftDetector.RegistryPath32, UbisoftDetector.RegistryPath64 })
-                    Subscribe(() => new RegistryWatch(path, () => Signal("Ubisoft"), Failed));
+                    Subscribe(() => new RegistryWatch(Registry.LocalMachine, path, () => Signal("Ubisoft"), Failed));
+            if (ea)
+            {
+                static bool IsEaManifest(string path) =>
+                    path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".mfst", StringComparison.OrdinalIgnoreCase);
+                foreach (var dir in EaAppDetector.ManifestSearchPaths.Distinct(StringComparer.OrdinalIgnoreCase))
+                    Watch(dir, "*", "EA", includeSubdirectories: true, accept: IsEaManifest);
+                foreach (var (regRoot, path) in EaRegistryKeys)
+                    Subscribe(() => new RegistryWatch(regRoot, path, () => Signal("EA"), Failed));
+            }
+            if (battleNet)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var dbPath in BattleNetDetector.ProductDbPaths)
+                {
+                    if (Path.GetDirectoryName(dbPath) is { } dir && Path.GetFileName(dbPath) is { Length: > 0 } file &&
+                        seen.Add(dir + "|" + file))
+                        Watch(dir, file, "BattleNet");
+                }
+                foreach (var (regRoot, path) in BattleNetRegistryKeys)
+                    Subscribe(() => new RegistryWatch(regRoot, path, () => Signal("BattleNet"), Failed));
+            }
+            if (rockstar)
+            {
+                Watch(RockstarDetector.LocalAppDataPath, "*.xml", "Rockstar");
+                foreach (var (regRoot, path) in RockstarRegistryKeys)
+                    Subscribe(() => new RegistryWatch(regRoot, path, () => Signal("Rockstar"), Failed));
+            }
             foreach (var root in roots)
                 if (Path.IsPathFullyQualified(root)) Watch(root, "*", root);
         });
@@ -50,9 +112,11 @@ public sealed class InventoryMonitor : IDisposable
     private void Failed(Exception ex) =>
         _log.LogError("Monitoring", "Notification unavailable. Periodic discovery remains active.", ex);
 
-    private void Watch(string directory, string filter, string source) =>
+    private void Watch(string directory, string filter, string source,
+        bool includeSubdirectories = false, Func<string, bool>? accept = null) =>
         Subscribe(() => Directory.Exists(directory)
-            ? new InventoryWatch(directory, filter, () => Signal(source), Failed, namesOnly: filter == "*") : null);
+            ? new InventoryWatch(directory, filter, () => Signal(source), Failed,
+                namesOnly: filter == "*" && accept == null, includeSubdirectories, accept) : null);
 
     private void Subscribe(Func<IDisposable?> factory)
     {
@@ -110,9 +174,12 @@ public sealed class InventoryMonitor : IDisposable
         var service = new GameDetectionService(log) { IncludeUninstalledGames = include };
         foreach (var key in batch.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (key == "Epic" && settings.DetectEpic) service.RegisterDetector(new EpicGamesDetector(include));
-            else if (key == "GOG" && settings.DetectGog) service.RegisterDetector(new GogDetector(include));
-            else if (key == "Ubisoft" && settings.DetectUbisoft) service.RegisterDetector(new UbisoftDetector(include));
+            if (key.Equals("Epic", StringComparison.OrdinalIgnoreCase) && settings.DetectEpic) service.RegisterDetector(new EpicGamesDetector(include));
+            else if (key.Equals("GOG", StringComparison.OrdinalIgnoreCase) && settings.DetectGog) service.RegisterDetector(new GogDetector(include));
+            else if (key.Equals("Ubisoft", StringComparison.OrdinalIgnoreCase) && settings.DetectUbisoft) service.RegisterDetector(new UbisoftDetector(include));
+            else if (key.Equals("EA", StringComparison.OrdinalIgnoreCase) && settings.DetectEa) service.RegisterDetector(new EaAppDetector(include));
+            else if (key.Equals("BattleNet", StringComparison.OrdinalIgnoreCase) && settings.DetectBattleNet) service.RegisterDetector(new BattleNetDetector(include));
+            else if (key.Equals("Rockstar", StringComparison.OrdinalIgnoreCase) && settings.DetectRockstar) service.RegisterDetector(new RockstarDetector(include));
             else if (Path.IsPathFullyQualified(key) && settings.CustomScanDirectories.Contains(key, StringComparer.OrdinalIgnoreCase))
                 service.RegisterDetector(new CustomFolderScanner([key], log));
         }
@@ -145,11 +212,11 @@ public sealed class InventoryMonitor : IDisposable
         private int Arm() => RegNotifyChangeKeyValue(_key!.Handle, true, 0x10000000 | 1 | 4,
             _signal.SafeWaitHandle, true);
 
-        public RegistryWatch(string path, Action changed, Action<Exception> failed)
+        public RegistryWatch(RegistryKey root, string path, Action changed, Action<Exception> failed)
         {
             try
             {
-                _key = Registry.LocalMachine.OpenSubKey(path);
+                _key = root.OpenSubKey(path);
                 if (_key == null) return;
                 int status = Arm();
                 if (status != 0) throw new System.ComponentModel.Win32Exception(status);

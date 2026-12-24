@@ -8,7 +8,7 @@ internal sealed partial class ShortcutProfile
 {
     // Steam assigns its own ID and writes its VDF asynchronously. Keep live intents
     // separate from the committed journal until the closed-client merge verifies them.
-    private sealed record LiveAdd(uint Requested, uint? Actual, Entry Target);
+    private sealed record LiveAdd(uint Requested, uint? Actual, Entry Target, Entry? Supplied = null);
     private sealed record LiveRemove(uint Id, string Source, string Title, Entry? Target = null);
     private sealed record LiveState(List<LiveAdd> Adds, List<LiveRemove> Removes);
     private readonly string _live = path + ".steamsync.live";
@@ -18,6 +18,34 @@ internal sealed partial class ShortcutProfile
         string.Equals(platform, "Custom", StringComparison.OrdinalIgnoreCase) &&
         !game.IsInstalled && !game.IsInstalling &&
         string.IsNullOrWhiteSpace(game.ExePath) && string.IsNullOrWhiteSpace(game.InstallExe);
+
+    private static bool IsUninstalledShortcut(SteamShortcut sc) =>
+        sc.IsManagedBySteamSync &&
+        (sc.Tags.Contains(UninstalledTag) || sc.Tags.Contains("Installing")) &&
+        !sc.Tags.Contains(InstalledTag);
+
+    private static bool CanBuildLiveAdd(DetectedGame game) =>
+        game.SteamAppId >= 0x80000000 &&
+        !string.IsNullOrWhiteSpace(game.SourcePlatform) && !string.IsNullOrWhiteSpace(game.SourceId) &&
+        !string.IsNullOrWhiteSpace(game.Title) && !string.IsNullOrWhiteSpace(game.ExePath) &&
+        !new[] { game.Title, game.ExePath, game.StartDir, game.LaunchArguments, game.IconPath }
+            .Any(value => value?.Contains('\0') == true);
+
+    private static bool HasLiveAddConflict(DetectedGame game, Entry target,
+        IEnumerable<SteamShortcut> activeShortcuts, IEnumerable<LiveAdd> records) =>
+        activeShortcuts.Any(sc => Titles(game).Contains(sc.AppName, StringComparer.OrdinalIgnoreCase) ||
+            SamePath(sc.Exe, target.Exe) && sc.LaunchOptions == target.Arguments) ||
+        records.Any(r => string.Equals(r.Target.Title, target.Title, StringComparison.OrdinalIgnoreCase) ||
+            SamePath(r.Target.Exe!, target.Exe) && r.Target.Arguments == target.Arguments);
+
+    private static (Entry Target, Entry? Supplied) BuildLiveTarget(DetectedGame game, string source,
+        IReadOnlyDictionary<string, (string Exe, string StartDir, string Arguments)>? customPlays)
+    {
+        var supplied = Desired(game, source) with { Scope = ScopeOf(game) };
+        if (customPlays != null && !game.ManualLaunch && customPlays.TryGetValue(source, out var custom))
+            return (supplied with { Exe = custom.Exe, StartDir = custom.StartDir, Arguments = custom.Arguments }, supplied);
+        return (supplied, null);
+    }
 
     private static string SourceOf(DetectedGame game) =>
         (string.IsNullOrEmpty(game.SourcePlatform) ? game.Platform : game.SourcePlatform) + ":" + game.SourceId;
@@ -128,20 +156,48 @@ internal sealed partial class ShortcutProfile
         return games.Any(game => FindRemovableTarget(game, byId, entries, state, removedIds, isSourceEnabled) != null);
     }
 
+    private static (uint Id, string Title, PlayCommand? CustomPlay)? FindReplaceableTarget(
+        DetectedGame game, ILookup<uint, SteamShortcut> byId, Dictionary<uint, Entry> entries,
+        LiveState state, HashSet<uint> removedIds, Func<string, string?, bool> isSourceEnabled)
+    {
+        if (!game.IsSelected || !game.IsInstalled || game.IsInstalling || string.IsNullOrWhiteSpace(game.SourceId))
+            return null;
+        string source = SourceOf(game);
+        if (state.Adds.Any(r => string.Equals(r.Target.Source, source, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        var activeEntries = entries.Where(e => !removedIds.Contains(e.Key))
+            .ToDictionary(e => e.Key, e => e.Value);
+        var present = PresentSources(activeEntries, byId)[source].ToList();
+        if (present.Count != 1) return null;
+        uint id = present[0];
+        if (id < 0x80000000 || byId[id].Count() != 1) return null;
+        var sc = byId[id].First();
+        var owner = activeEntries[id];
+        if (!IsUninstalledShortcut(sc) || sc.IsHidden && !owner.HiddenByUs ||
+            string.IsNullOrWhiteSpace(owner.Source) || !isSourceEnabled(owner.Source, owner.Scope) ||
+            string.IsNullOrWhiteSpace(owner.Title) || sc.AppName != owner.Title)
+            return null;
+        return (id, owner.Title, owner.CustomPlay);
+    }
+
     // Run on a worker. Keep the thread-affine profile mutex on its acquiring
     // thread during the bounded debugger call, including the final receipt write.
-    internal (int Removed, string? Reason) RemoveLive(IReadOnlyList<DetectedGame> games,
-        Func<uint, string, CancellationToken, Task<bool>> remove, Func<string, string?, bool> isSourceEnabled,
-        Dictionary<uint, uint>? map, CancellationToken ct) => WithProfileLock<(int, string?)>(() =>
+    internal (int Removed, string? Reason, Dictionary<string, (string Exe, string StartDir, string Arguments)> CustomPlays) RemoveLive(
+        IReadOnlyList<DetectedGame> games, Func<uint, string, CancellationToken, Task<bool>> remove,
+        Func<string, string?, bool> isSourceEnabled, Dictionary<uint, uint>? map, CancellationToken ct,
+        IReadOnlyList<DetectedGame>? replaceableInstalled = null) =>
+        WithProfileLock<(int, string?, Dictionary<string, (string, string, string)>)>(() =>
     {
         if (ShortcutsVdfWriter.ReadExisting(_pending) != null || File.Exists(path + ".steamsync.displaced"))
             throw new IOException("Pending shortcut recovery.");
         var bytes = ShortcutsVdfWriter.ReadExisting(path);
         if (bytes == null && (File.Exists(path + ".bak") || File.Exists(_state)))
             throw new IOException("Missing shortcut file.");
-        var byId = (bytes == null ? [] : ShortcutsVdfParser.Parse(bytes)).ToLookup(sc => sc.AppId);
+        var shortcuts = bytes == null ? [] : ShortcutsVdfParser.Parse(bytes);
+        var byId = shortcuts.ToLookup(sc => sc.AppId);
         var entries = ReadJournal(_state)?.Entries ?? [];
         var state = ReadLive();
+        var customPlays = new Dictionary<string, (string Exe, string StartDir, string Arguments)>(StringComparer.OrdinalIgnoreCase);
         int removed = 0;
         string? reason = null;
         foreach (var game in games)
@@ -183,14 +239,80 @@ internal sealed partial class ShortcutProfile
             map?.Remove(game.SteamAppId);
             removed++;
         }
-        return (removed, reason);
+        if (replaceableInstalled != null)
+        {
+            foreach (var game in replaceableInstalled)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!game.IsSelected || !game.IsInstalled || game.IsInstalling || string.IsNullOrWhiteSpace(game.SourceId))
+                    continue;
+                string source = SourceOf(game);
+                var removedIds = RemovedIds(state);
+                var match = FindReplaceableTarget(game, byId, entries, state, removedIds, isSourceEnabled);
+                if (match is not { } target)
+                {
+                    if (!state.Adds.Any(r => string.Equals(r.Target.Source, source, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var activeEntries = entries.Where(e => !removedIds.Contains(e.Key))
+                            .ToDictionary(e => e.Key, e => e.Value);
+                        var present = PresentSources(activeEntries, byId)[source].ToList();
+                        if (present.Count == 1 && byId[present[0]].Count() == 1 &&
+                            byId[present[0]].First() is { } sc && IsUninstalledShortcut(sc) &&
+                            (!sc.IsHidden || activeEntries[present[0]].HiddenByUs) &&
+                            isSourceEnabled(activeEntries[present[0]].Source!, activeEntries[present[0]].Scope) &&
+                            sc.AppName != activeEntries[present[0]].Title)
+                            reason = "shortcut name changed in Steam";
+                    }
+                    continue;
+                }
+                if (!CanBuildLiveAdd(game))
+                {
+                    reason = "missing launch details or a conflicting shortcut ID";
+                    continue;
+                }
+                var activeShortcuts = shortcuts.Where(sc => sc.AppId != target.Id && !removedIds.Contains(sc.AppId)).ToList();
+                var activeEntries2 = entries.Where(e => e.Key != target.Id && !removedIds.Contains(e.Key)).ToList();
+                var reserved = activeShortcuts.Select(sc => sc.AppId).Concat(activeEntries2.Select(e => e.Key))
+                    .Concat(state.Adds.Select(r => r.Actual ?? 0)).ToHashSet();
+                if (reserved.Contains(game.SteamAppId))
+                {
+                    reason = "missing launch details or a conflicting shortcut ID";
+                    continue;
+                }
+                var pendingCustom = target.CustomPlay != null && !game.ManualLaunch
+                    ? new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase)
+                        { [source] = (target.CustomPlay.Exe, target.CustomPlay.StartDir, target.CustomPlay.Arguments) }
+                    : null;
+                var (replacement, _) = BuildLiveTarget(game, source, pendingCustom);
+                if (HasLiveAddConflict(game, replacement, activeShortcuts, state.Adds))
+                {
+                    reason = "a similar shortcut already exists";
+                    continue;
+                }
+                if (!remove(target.Id, target.Title, ct).GetAwaiter().GetResult())
+                {
+                    reason = "Steam debugger unavailable, profile changed or removal not confirmed";
+                    continue;
+                }
+                state.Removes.RemoveAll(r => r.Id == target.Id);
+                state.Removes.Add(new LiveRemove(target.Id, source, target.Title, null));
+                SaveLive(state);
+                if (pendingCustom != null)
+                    customPlays[source] = pendingCustom[source];
+                map?.Remove(game.SteamAppId);
+                removed++;
+            }
+        }
+        return (removed, reason, customPlays);
     });
 
     // Run on a worker. Keep the thread-affine profile mutex on its acquiring
     // thread during the bounded debugger call, including the final receipt write.
     internal (int Added, string? Reason) AddLive(List<DetectedGame> games,
         Func<SteamShortcut, uint[], CancellationToken, Task<uint?>> add, Dictionary<uint, uint> map,
-        CancellationToken ct) => WithProfileLock<(int, string?)>(() =>
+        CancellationToken ct,
+        IReadOnlyDictionary<string, (string Exe, string StartDir, string Arguments)>? customPlays = null) =>
+        WithProfileLock<(int, string?)>(() =>
     {
         if (ShortcutsVdfWriter.ReadExisting(_pending) != null || File.Exists(path + ".steamsync.displaced"))
             throw new IOException("Pending shortcut recovery.");
@@ -220,20 +342,13 @@ internal sealed partial class ShortcutProfile
                 if (prior.Actual == null) reason = "Steam did not confirm an earlier addition";
                 continue;
             }
-            if (game.SteamAppId < 0x80000000 || reserved.Contains(game.SteamAppId) ||
-                string.IsNullOrWhiteSpace(game.SourcePlatform) || string.IsNullOrWhiteSpace(game.SourceId) ||
-                string.IsNullOrWhiteSpace(game.Title) || string.IsNullOrWhiteSpace(game.ExePath) ||
-                new[] { game.Title, game.ExePath, game.StartDir, game.LaunchArguments, game.IconPath }
-                    .Any(value => value?.Contains('\0') == true))
+            if (!CanBuildLiveAdd(game) || reserved.Contains(game.SteamAppId))
             {
                 reason = "missing launch details or a conflicting shortcut ID";
                 continue;
             }
-            var target = Desired(game, source) with { Scope = ScopeOf(game) };
-            if (activeShortcuts.Any(sc => Titles(game).Contains(sc.AppName, StringComparer.OrdinalIgnoreCase) ||
-                    SamePath(sc.Exe, target.Exe) && sc.LaunchOptions == target.Arguments) ||
-                records.Any(r => string.Equals(r.Target.Title, target.Title, StringComparison.OrdinalIgnoreCase) ||
-                    SamePath(r.Target.Exe!, target.Exe) && r.Target.Arguments == target.Arguments))
+            var (target, supplied) = BuildLiveTarget(game, source, customPlays);
+            if (HasLiveAddConflict(game, target, activeShortcuts, records))
             {
                 reason = "a similar shortcut already exists";
                 continue;
@@ -245,7 +360,7 @@ internal sealed partial class ShortcutProfile
                 OpenVr = target.Vr!.Value, Icon = game.IconPath ?? ""
             };
             // A timeout or crash after sending must never cause a blind retry.
-            records.Add(new LiveAdd(game.SteamAppId, null, target));
+            records.Add(new LiveAdd(game.SteamAppId, null, target, supplied));
             SaveLive(state);
             var actual = add(shortcut, [.. reserved], ct).GetAwaiter().GetResult();
             if (actual == 0)
@@ -340,7 +455,8 @@ internal sealed partial class ShortcutProfile
                 if (!sc.Tags.Contains(InstalledTag)) sc.Tags.Add(InstalledTag);
                 bool addVr = sc.OpenVr == 1 && !sc.Tags.Contains("VR");
                 if (addVr) sc.Tags.Add("VR");
-                Save(id, target with { Exe = sc.Exe, StartDir = sc.StartDir, Vr = sc.OpenVr, AddedVrTag = addVr });
+                var journalEntry = record.Supplied ?? (target with { Exe = sc.Exe, StartDir = sc.StartDir });
+                Save(id, journalEntry with { Vr = sc.OpenVr, AddedVrTag = addVr });
                 _changes.ChangedAppIds.Add(record.Requested);
                 _changes.Updated++;
             }
