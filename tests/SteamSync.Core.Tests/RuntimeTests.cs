@@ -51,7 +51,12 @@ public sealed class RuntimeTests
                 var marker = row.Children.OfType<TextBlock>().Single(t => t.Text == "⚠");
                 Assert.Equal(Grid.GetColumn(review), Grid.GetColumn(marker));
                 Assert.Equal(((Grid)review.Parent!).ColumnDefinitions.ToString(), row.ColumnDefinitions.ToString());
-                Assert.NotNull(new SettingsView().Content);
+                var prioritiseCheckbox = library.GetLogicalDescendants().OfType<CheckBox>()
+                    .Single(c => c.Content as string == "Prioritise Launchers (Avoid Duplicates)");
+                Assert.NotNull(prioritiseCheckbox);
+                var settingsView = new SettingsView();
+                Assert.NotNull(settingsView.Content);
+                Assert.NotNull(settingsView.FindControl<ListBox>("LauncherPriorityList"));
                 using var handler = new SearchHandler();
                 var media = new MediaService("fixture", Path.GetTempPath(), new SyncLogger(false), handler);
                 var vm = new FixMatchViewModel(new DetectedGame { Title = "Fixture" }, media);

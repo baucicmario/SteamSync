@@ -16,6 +16,7 @@ public partial class SettingsViewModel : ViewModelBase
 {
     private readonly SettingsStore _store;
     public ObservableCollection<SteamProfileChoice> Profiles { get; } = new();
+    public ObservableCollection<LauncherPriorityItem> LauncherPriority { get; } = new();
 
     // The library can dismiss the prompt while this settings view model is inactive.
     private bool? _pendingReviewPrompt;
@@ -71,8 +72,67 @@ public partial class SettingsViewModel : ViewModelBase
         DetectRockstar = settings.DetectRockstar;
         DetectXbox = settings.DetectXbox;
         CustomScanDirectories = new(settings.CustomScanDirectories);
+        LoadLauncherPriority(settings.LauncherPriority);
         StatusMessage = store.LoadError ?? "";
     }
+
+    private static string DisplayNameForPlatform(string platformId) => platformId switch
+    {
+        "GOG" => "GOG Galaxy",
+        "Ubisoft" => "Ubisoft Connect",
+        "EA" => "EA App",
+        "BattleNet" => "Battle.net",
+        "Rockstar" => "Rockstar Games Launcher",
+        "Epic" => "Epic Games",
+        "Xbox" => "Xbox / Windows Store",
+        _ => platformId
+    };
+
+    private void LoadLauncherPriority(System.Collections.Generic.IEnumerable<string>? order)
+    {
+        LauncherPriority.Clear();
+        foreach (var id in AppSettings.NormalizeLauncherPriority(order))
+            LauncherPriority.Add(new LauncherPriorityItem(id, DisplayNameForPlatform(id)));
+        RefreshPriorityRanks();
+    }
+
+    private void RefreshPriorityRanks()
+    {
+        for (int i = 0; i < LauncherPriority.Count; i++)
+        {
+            var item = LauncherPriority[i];
+            item.Rank = i + 1;
+            item.CanMoveUp = i > 0;
+            item.CanMoveDown = i < LauncherPriority.Count - 1;
+        }
+    }
+
+    public void MoveLauncherPriority(LauncherPriorityItem item, int targetIndex)
+    {
+        int oldIndex = LauncherPriority.IndexOf(item);
+        if (oldIndex < 0) return;
+        targetIndex = Math.Clamp(targetIndex, 0, LauncherPriority.Count - 1);
+        if (oldIndex == targetIndex) return;
+        LauncherPriority.Move(oldIndex, targetIndex);
+        RefreshPriorityRanks();
+    }
+
+    [RelayCommand]
+    private void MovePriorityUp(LauncherPriorityItem? item)
+    {
+        if (item == null) return;
+        MoveLauncherPriority(item, LauncherPriority.IndexOf(item) - 1);
+    }
+
+    [RelayCommand]
+    private void MovePriorityDown(LauncherPriorityItem? item)
+    {
+        if (item == null) return;
+        MoveLauncherPriority(item, LauncherPriority.IndexOf(item) + 1);
+    }
+
+    [RelayCommand]
+    private void ResetLauncherPriority() => LoadLauncherPriority(AppSettings.DefaultLauncherPriority);
 
     public async Task RefreshProfilesAsync()
     {
@@ -108,6 +168,7 @@ public partial class SettingsViewModel : ViewModelBase
                 settings.DetectRockstar = DetectRockstar;
                 settings.DetectXbox = DetectXbox;
                 settings.CustomScanDirectories = CustomScanDirectories.ToList();
+                settings.LauncherPriority = LauncherPriority.Select(p => p.PlatformId).ToList();
             });
             _pendingReviewPrompt = null;
             StatusMessage = "Settings saved successfully.";
@@ -215,4 +276,19 @@ public sealed class SteamProfileChoice(string id, bool selected)
 {
     public string Id { get; } = id;
     public bool Selected { get; set; } = selected;
+}
+
+public partial class LauncherPriorityItem(string platformId, string displayName) : ObservableObject
+{
+    public string PlatformId { get; } = platformId;
+    public string DisplayName { get; } = displayName;
+
+    [ObservableProperty]
+    private int _rank;
+
+    [ObservableProperty]
+    private bool _canMoveUp;
+
+    [ObservableProperty]
+    private bool _canMoveDown;
 }

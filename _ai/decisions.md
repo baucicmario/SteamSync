@@ -39,6 +39,12 @@
 ### DEC-009 — Provisional Grid matches
 - **2026-12-24 · Owner approved.** Use the first matching suggestion for uncertain artwork, retaining `NeedsMatchReview` until confirmation. Keep manual and Store identities separate. The optional `ShowMatchReviewPrompt` setting defaults to true. See [Fix Match](../docs/01-BIG-PICTURE.md#fix-match).
 
+### DEC-010 — Cross-launcher duplicate detection & prioritisation
+- **2026-12-24 · Owner approved.** Persist `PrioritiseLaunchers` (default `true`) and `LauncherPriority` (default: `GOG`, `Ubisoft`, `EA`, `BattleNet`, `Rockstar`, `Epic`, `Xbox`) in `settings.json` with additive normalization in `SettingsStore.Validate`. Group duplicates purely by conservative normalized title (`GamePrioritizer.GetDuplicateKey`, preserving sequels/remakes/years/editions; empty titles ungrouped; `Custom`/unlisted ranked below configured launchers). Keep all rows visible, preserve manual selections, apply priority rules to newly discovered games and `Select All` (plus deduplicating active multi-selected groups when toggling prioritisation ON).
+
+### DEC-011 — Managed shortcut removal on Sync
+- **2026-12-24 · Owner approved.** Supersedes the earlier omit-never-deletes rule: on Sync, delete uniquely-owned SteamSync-managed shortcuts (`SteamSync` tag + unique `.steamsync.json` `Source`) from `shortcuts.vdf` when unchecked or removed from the library, and clear their `.steamsync.json` record so re-checking re-adds cleanly. Never delete user-created shortcuts, unrecorded/ambiguous orphans, or shortcuts whose launcher or Custom scan directory is disabled in Settings (`Entry.Scope`). Keep reversible hiding for checked uninstalled games when `IncludeUninstalledGames` is `false`.
+
 ## OBSERVED — Existing Product Architecture Choices
 
 - **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.

@@ -37,6 +37,14 @@
                   Background="#2d2d36" Foreground="#e0e0ea" CornerRadius="6"/>
           <Button IsEnabled="{Binding !IsBusy}" Command="{Binding DeselectAllCommand}" Content="☐ Deselect All" Padding="10,8"
                   Background="#2d2d36" Foreground="#e0e0ea" CornerRadius="6"/>
+          <CheckBox IsEnabled="{Binding !IsBusy}" IsChecked="{Binding PrioritiseLaunchers}"
+                    Content="Prioritise Launchers (Avoid Duplicates)"
+                    Foreground="#e0e0ea"
+                    FontSize="12"
+                    FontWeight="Medium"
+                    VerticalAlignment="Center"
+                    Margin="6,0,0,0"
+                    ToolTip.Tip="When enabled, automatic selection and Select All keep only the highest-priority launcher version of duplicate games."/>
         </StackPanel>
 
         <!-- Divider -->

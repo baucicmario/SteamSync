@@ -8,9 +8,43 @@ public class AppSettings
     /// <summary>SteamGridDB API key (Bearer token).</summary>
     public string SteamGridDbApiKey { get; set; } = string.Empty;
 
+    /// <summary>Default launcher preference order from highest to lowest priority.</summary>
+    public static readonly string[] DefaultLauncherPriority =
+    [
+        "GOG", "Ubisoft", "EA", "BattleNet", "Rockstar", "Epic", "Xbox"
+    ];
+
+    /// <summary>Whether automatic selection prefers only the highest-priority launcher for duplicate titles.</summary>
+    public bool PrioritiseLaunchers { get; set; } = true;
+
+    /// <summary>Ordered launcher platform IDs from highest to lowest priority.</summary>
+    public List<string> LauncherPriority { get; set; } = [.. DefaultLauncherPriority];
+
     /// <summary>Whether to include uninstalled games with black and white artwork.</summary>
     public bool IncludeUninstalledGames { get; set; }
     public bool ShowMatchReviewPrompt { get; set; } = true;
+
+    /// <summary>Returns a complete, duplicate-free launcher priority list preserving configured ordering.</summary>
+    public static List<string> NormalizeLauncherPriority(IEnumerable<string>? configured)
+    {
+        var result = new List<string>(DefaultLauncherPriority.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (configured != null)
+        {
+            foreach (var entry in configured)
+            {
+                if (string.IsNullOrWhiteSpace(entry)) continue;
+                var canonical = DefaultLauncherPriority.FirstOrDefault(
+                    id => string.Equals(id, entry.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (canonical != null && seen.Add(canonical)) result.Add(canonical);
+            }
+        }
+        foreach (var id in DefaultLauncherPriority)
+        {
+            if (seen.Add(id)) result.Add(id);
+        }
+        return result;
+    }
 
     /// <summary>Null is an unconfigured profile selection. An empty list means no targets.</summary>
     public List<string>? SelectedProfiles { get; set; }

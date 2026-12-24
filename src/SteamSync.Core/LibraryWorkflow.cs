@@ -40,7 +40,10 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         ct.ThrowIfCancellationRequested();
         using var db = OpenDatabase();
         var games = new GameRepository(db);
-        games.Reconcile(found, detection.CompletedSources, detection.IncompleteSources, message => logger.Log("Detection", message));
+        games.Reconcile(found, detection.CompletedSources, detection.IncompleteSources,
+            message => logger.Log("Detection", message),
+            settings.PrioritiseLaunchers, settings.LauncherPriority, settings.IncludeUninstalledGames,
+            game => Enabled(game, settings));
         return games.GetAll();
     }
 
@@ -58,6 +61,51 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
                 Path.TrimEndingDirectorySeparator(game.SourceScope), StringComparison.OrdinalIgnoreCase)),
         _ => true
     };
+
+    private static bool IsSourceEnabled(string source, string? scope, AppSettings settings)
+    {
+        int sep = source.IndexOf(':');
+        var platform = sep >= 0 ? source[..sep] : source;
+        var sourceId = sep >= 0 ? source[(sep + 1)..] : "";
+        return platform switch
+        {
+            "GOG" => settings.DetectGog,
+            "Epic" => settings.DetectEpic,
+            "EA" => settings.DetectEa,
+            "BattleNet" => settings.DetectBattleNet,
+            "Xbox" => settings.DetectXbox,
+            "Rockstar" => settings.DetectRockstar,
+            "Ubisoft" => settings.DetectUbisoft,
+            "Custom" => IsCustomSourceEnabled(scope, sourceId, settings),
+            _ => true
+        };
+    }
+
+    private static bool IsCustomSourceEnabled(string? scope, string sourceId, AppSettings settings)
+    {
+        if (settings.CustomScanDirectories.Count == 0) return false;
+        static string NormalizeDir(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+        if (!string.IsNullOrWhiteSpace(scope) && Path.IsPathFullyQualified(scope))
+        {
+            var target = NormalizeDir(scope);
+            return settings.CustomScanDirectories.Any(root =>
+                Path.IsPathFullyQualified(root) &&
+                string.Equals(NormalizeDir(root), target, StringComparison.OrdinalIgnoreCase));
+        }
+        if (!string.IsNullOrWhiteSpace(sourceId) && Path.IsPathFullyQualified(sourceId))
+        {
+            var target = NormalizeDir(sourceId);
+            return settings.CustomScanDirectories.Any(root =>
+            {
+                if (!Path.IsPathFullyQualified(root)) return false;
+                var dir = NormalizeDir(root);
+                return string.Equals(target, dir, StringComparison.OrdinalIgnoreCase) ||
+                       target.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+        return false;
+    }
 
     public MediaService CreateMediaService(AppSettings settings) =>
         new(settings.SteamGridDbApiKey, Path.Combine(Cache, "Media"), logger, handler);
@@ -191,9 +239,10 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
 
         progress?.Report("Checking shortcuts…");
         var injector = new SteamInjectorService(logger, root, process);
+        bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings);
         var sync = force
-            ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork)
-            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct);
+            ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork, SourceEnabled)
+            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, SourceEnabled);
         if (!force) await Artwork(sync, ct);
         if (media.Failures > 0) sync.Errors.Add($"{media.Failures} media requests or file operations failed. Check Logs.");
         foreach (var message in sync.Messages.Concat(sync.Errors)) logger.Log("Sync", message);

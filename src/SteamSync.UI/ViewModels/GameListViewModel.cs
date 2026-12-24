@@ -7,6 +7,7 @@ using System.ComponentModel;
 using SteamSync.Core.Steam;
 using SteamSync.Core.Data;
 using SteamSync.Core.Logging;
+using SteamSync.Core.Utilities;
 using System.Threading.Tasks;
 using System;
 using System.Linq;
@@ -66,6 +67,9 @@ public partial class GameListViewModel : ViewModelBase
     [ObservableProperty]
     private bool _includeUninstalledGames;
 
+    [ObservableProperty]
+    private bool _prioritiseLaunchers;
+
     private const string ReviewSort = nameof(DetectedGame.NeedsMatchReview);
     public string ReviewHeader => "Needs match review" +
         (CurrentSortColumn != ReviewSort ? "" : IsSortAscending ? " ↓" : " ↑");
@@ -81,6 +85,21 @@ public partial class GameListViewModel : ViewModelBase
         _logger = logger;
         _workflow = new LibraryWorkflow(directory, logger);
         _includeUninstalledGames = settings.Current.IncludeUninstalledGames;
+        _prioritiseLaunchers = settings.Current.PrioritiseLaunchers;
+    }
+
+    partial void OnPrioritiseLaunchersChanged(bool value)
+    {
+        try { _settings.Save(s => s.PrioritiseLaunchers = value); }
+        catch (Exception ex)
+        {
+            _prioritiseLaunchers = _settings.Current.PrioritiseLaunchers;
+            OnPropertyChanged(nameof(PrioritiseLaunchers));
+            StatusMessage = $"Could not save launcher prioritisation preference. {ex.Message}";
+            return;
+        }
+        if (value && !IsBusy)
+            ApplySelectionChanges(() => GamePrioritizer.ResolveSelectedDuplicates(Games, _settings.Current.LauncherPriority));
     }
 
     partial void OnIncludeUninstalledGamesChanged(bool value)
@@ -273,23 +292,36 @@ public partial class GameListViewModel : ViewModelBase
         var result = await Task.Run(() => _workflow.SyncAsync(settings, force, ct, progress), ct);
         Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
         StatusMessage = result.HasErrors ? result.Errors[0] :
-            $"Added {result.ShortcutsAdded}, updated {result.ShortcutsUpdated}. " +
+            $"Added {result.ShortcutsAdded}, updated {result.ShortcutsUpdated}, removed {result.ShortcutsRemoved}. " +
             (result.Messages.Count == 0 ? "Sync complete." : $"{result.Messages.Count} warnings. Check Logs.");
     });
 
-    private void SetSelection(bool selected)
+    private void ApplySelectionChanges(Func<List<DetectedGame>> select)
     {
         if (IsBusy) return;
-        var changed = Games.Where(game => game.IsSelected != selected).ToArray();
+        List<DetectedGame> changed;
         _bulkEdit = true;
-        try { foreach (var game in changed) game.IsSelected = selected; }
+        try { changed = select(); }
         finally { _bulkEdit = false; }
-        if (changed.Length != 0) SavePreferences(changed);
+        if (changed.Count != 0) SavePreferences(changed);
         if (CurrentSortColumn == "Selected") ApplySort();
     }
 
+    private void SetSelection(bool selected) => ApplySelectionChanges(() =>
+    {
+        var changed = Games.Where(game => game.IsSelected != selected).ToList();
+        foreach (var game in changed) game.IsSelected = selected;
+        return changed;
+    });
+
     [RelayCommand]
-    private void SelectAll() => SetSelection(true);
+    private void SelectAll()
+    {
+        if (PrioritiseLaunchers)
+            ApplySelectionChanges(() => GamePrioritizer.ApplySelectAll(Games, _settings.Current.LauncherPriority));
+        else
+            SetSelection(true);
+    }
 
     [RelayCommand]
     private void DeselectAll() => SetSelection(false);

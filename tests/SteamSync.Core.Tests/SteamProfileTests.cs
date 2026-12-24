@@ -171,11 +171,16 @@ public sealed class SteamProfileTests : IDisposable
         Assert.False(File.Exists(Vdf("2")));
         var output = File.ReadAllBytes(Vdf());
         Assert.True(output.AsSpan().StartsWith(initial.AsSpan(0, initial.Length - 2)));
-        var repeat = await _injector.SyncAsync([game], ["1"], true);
-        Assert.Empty(repeat.Errors);
-        Assert.Equal(0, repeat.FilesWritten);
+        var unchanged = await _injector.SyncAsync([game, Game(101)], ["1"], true);
+        Assert.Empty(unchanged.Errors);
+        Assert.Equal(0, unchanged.FilesWritten);
         Assert.Equal(output, File.ReadAllBytes(Vdf()));
         Assert.Equal(3, ShortcutsVdfParser.Parse(Vdf()).Count);
+        var removed = await _injector.SyncAsync([game], ["1"], true);
+        Assert.Empty(removed.Errors);
+        Assert.Equal(1, removed.FilesWritten);
+        Assert.Equal(1, removed.ShortcutsRemoved);
+        Assert.Equal([50u, 100u], ShortcutsVdfParser.Parse(Vdf()).Select(s => s.AppId).ToArray());
     }
 
     [Fact]
@@ -257,7 +262,7 @@ public sealed class SteamProfileTests : IDisposable
             Assert.Equal(0, locked.FilesWritten);
             Assert.Equal(original, File.ReadAllBytes(Vdf("2")));
         }
-        var retry = await _injector.SyncAsync([Game(101)], ["2"], true);
+        var retry = await _injector.SyncAsync([Game(), Game(101)], ["2"], true);
         Assert.Empty(retry.Errors);
         Assert.Equal(original, File.ReadAllBytes(Vdf("2") + ".bak"));
         Assert.Equal(2, ShortcutsVdfParser.Parse(Vdf("2")).Count);

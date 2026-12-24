@@ -4,7 +4,7 @@ using System.ComponentModel;
 
 namespace SteamSync.Core.Steam;
 
-/// <summary>Syncs only the requested profiles. An omitted or deselected game is never a removal request.</summary>
+/// <summary>Syncs only the requested profiles. Unchecked or deleted managed shortcuts from enabled sources are removed.</summary>
 public sealed class SteamInjectorService(SyncLogger? logger = null, string? steamRoot = null, ISteamProcess? process = null)
 {
     public const string SteamSyncTag = "SteamSync";
@@ -13,17 +13,20 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
     private readonly SyncLogger _logger = logger ?? new SyncLogger(false);
 
     public Task<SyncResult> SyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
-        bool includeUninstalled, CancellationToken cancellationToken = default) =>
-        RunAsync(games, profileIds, includeUninstalled, false, cancellationToken, null);
+        bool includeUninstalled, CancellationToken cancellationToken = default,
+        Func<string, string?, bool>? isSourceEnabled = null) =>
+        RunAsync(games, profileIds, includeUninstalled, false, cancellationToken, null, isSourceEnabled);
 
     public Task<SyncResult> ForceSyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
         bool includeUninstalled, CancellationToken cancellationToken = default,
-        Func<SyncResult, CancellationToken, Task>? beforeRestart = null) =>
-        RunAsync(games, profileIds, includeUninstalled, true, cancellationToken, beforeRestart);
+        Func<SyncResult, CancellationToken, Task>? beforeRestart = null,
+        Func<string, string?, bool>? isSourceEnabled = null) =>
+        RunAsync(games, profileIds, includeUninstalled, true, cancellationToken, beforeRestart, isSourceEnabled);
 
     private Task<SyncResult> RunAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
         bool includeUninstalled, bool force, CancellationToken token,
-        Func<SyncResult, CancellationToken, Task>? beforeRestart) => Task.Run(async () =>
+        Func<SyncResult, CancellationToken, Task>? beforeRestart,
+        Func<string, string?, bool>? isSourceEnabled) => Task.Run(async () =>
     {
         var result = new SyncResult();
         var root = steamRoot ?? SteamPathResolver.GetSteamInstallPath();
@@ -69,17 +72,18 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
                 try
                 {
                     var profile = new ShortcutProfile(path);
-                    var updates = profile.Sync(games, includeUninstalled, steam, token);
+                    var updates = profile.Sync(games, includeUninstalled, steam, token, isSourceEnabled);
                     result.ChangedAppIds.UnionWith(updates.ChangedAppIds);
                     result.ProfileAppIds.Add(id, updates.Ids);
                     result.SyncedAppIds.Add(id, updates.Ids.Keys.ToHashSet());
                     if (updates.Written) result.FilesWritten++;
                     result.ShortcutsAdded += updates.Added;
                     result.ShortcutsUpdated += updates.Updated;
+                    result.ShortcutsRemoved += updates.Removed;
                     result.Errors.AddRange(updates.Errors.Select(e => $"Steam profile {id}: {e}"));
                     if (updates.Errors.Count == 0) result.SuccessfulProfiles.Add(id);
                     result.Messages.AddRange(updates.Warnings.Select(w => $"Steam profile {id}: {w}"));
-                    _logger.Log("Sync", $"Profile {id}: {updates.Added} added, {updates.Updated} updated.");
+                    _logger.Log("Sync", $"Profile {id}: {updates.Added} added, {updates.Updated} updated, {updates.Removed} removed.");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -124,7 +128,7 @@ public sealed class SyncResult
 {
     public int ShortcutsAdded { get; internal set; }
     public int ShortcutsUpdated { get; internal set; }
-    public int ShortcutsRemoved => 0;
+    public int ShortcutsRemoved { get; internal set; }
     public HashSet<uint> ChangedAppIds { get; } = [];
     public int FilesWritten { get; internal set; }
     public List<string> SuccessfulProfiles { get; } = [];

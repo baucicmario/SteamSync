@@ -81,7 +81,9 @@ public class GameRepository
 
     // A scan is a set of observations. Only complete installation inventories can prove absence.
     public void Reconcile(IEnumerable<DetectedGame> observations, IReadOnlyCollection<string> completed,
-        IReadOnlyCollection<string>? incomplete = null, Action<string>? report = null)
+        IReadOnlyCollection<string>? incomplete = null, Action<string>? report = null,
+        bool prioritiseLaunchers = false, IReadOnlyList<string>? launcherPriority = null,
+        bool includeUninstalled = false, Func<DetectedGame, bool>? includeInPriority = null)
     {
         using var tx = _db.Connection.BeginTransaction();
         var library = GetAll(track: false);
@@ -94,6 +96,7 @@ public class GameRepository
                 throw new InvalidDataException($"Multiple saved products have shortcut ID {existing.SteamAppId}. Review the library before scanning.");
         var changes = new List<DetectedGame>();
         var seen = new HashSet<int>();
+        var newGames = new HashSet<DetectedGame>(ReferenceEqualityComparer.Instance);
         var unique = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
         foreach (var game in observations)
         {
@@ -186,6 +189,7 @@ public class GameRepository
                     game.NeedsMatchReview = true;
                     report?.Invoke($"Possible folder move for '{game.Title}'. Check {game.SourceId} before selecting. Previous record retained.");
                 }
+                newGames.Add(game);
             }
 
             if (game.SteamAppId == 0)
@@ -209,6 +213,12 @@ public class GameRepository
             old.StartDir = Path.GetDirectoryName(old.InstallExe);
             old.LaunchArguments = old.InstallArguments;
             changes.Add(old);
+        }
+
+        if (prioritiseLaunchers && newGames.Count > 0)
+        {
+            var currentLibrary = incoming.Concat(library.Where(old => !seen.Contains(old.Id)));
+            GamePrioritizer.ApplyToNewGames(currentLibrary, newGames, launcherPriority, includeUninstalled, includeInPriority);
         }
 
         WriteBatch(changes, tx);

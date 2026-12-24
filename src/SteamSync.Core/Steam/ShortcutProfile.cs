@@ -15,7 +15,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         public List<string> Errors { get; } = [];
         public List<string> Warnings { get; } = [];
         public HashSet<uint> ChangedAppIds { get; } = [];
-        public int Added, Updated;
+        public int Added, Updated, Removed;
         public bool Written;
     }
 
@@ -23,7 +23,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     private sealed record PlayCommand(string Exe, string StartDir, string Arguments);
     private sealed record Entry(string? Source = null, bool HiddenByUs = false, string? Title = null,
         string? Exe = null, string? StartDir = null, string? Arguments = null, uint? Vr = null,
-        PlayCommand? CustomPlay = null, bool AddedVrTag = false);
+        PlayCommand? CustomPlay = null, bool AddedVrTag = false, string? Scope = null);
 
     private sealed record Journal(string Before, string After, Dictionary<uint, Entry> Entries);
     private readonly string _state = path + ".steamsync.json";
@@ -32,7 +32,8 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     private Dictionary<uint, Entry> _entries = [];
     private bool _stateChanged;
 
-    public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam, CancellationToken token)
+    public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam,
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null)
     {
         // Serialize cooperating instances without creating lock files on every warm sync.
         string key = Fingerprint(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
@@ -50,10 +51,10 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                 throw new IOException("Missing shortcuts.vdf. Inspect and restore your backup before syncing.");
             var shortcuts = before == null ? [] : ShortcutsVdfParser.Parse(before);
             _entries = Recover(before);
-            Merge(shortcuts, games, includeUninstalled, token);
+            Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled);
             token.ThrowIfCancellationRequested();
 
-            var changed = _changes.Added != 0 || _changes.Updated != 0;
+            var changed = _changes.Added != 0 || _changes.Updated != 0 || _changes.Removed != 0;
             if (!changed && !_stateChanged) return _changes;
             var after = changed ? ShortcutsVdfWriter.Serialize(shortcuts) : before;
             changed = after != null && !after.AsSpan().SequenceEqual(before);
@@ -128,7 +129,8 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         _stateChanged = true;
     }
 
-    private void Merge(List<SteamShortcut> shortcuts, IReadOnlyList<DetectedGame> games, bool includeUninstalled, CancellationToken token)
+    private void Merge(List<SteamShortcut> shortcuts, IReadOnlyList<DetectedGame> games, bool includeUninstalled,
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled)
     {
         var byId = shortcuts.ToLookup(s => s.AppId);
         var candidates = games.ToLookup(g => g.SteamAppId != 0 || string.IsNullOrWhiteSpace(g.ExePath)
@@ -203,9 +205,18 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                 continue;
             }
 
+            if (existing != null && !game.IsSelected)
+            {
+                if (existing.IsManagedBySteamSync && previous?.Source != null &&
+                    string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase) &&
+                    (isSourceEnabled == null || isSourceEnabled(previous.Source, previous.Scope)))
+                    Remove(shortcuts, existing, id);
+                continue;
+            }
+
             if (existing != null && !includeUninstalled && !game.IsInstalled)
             {
-                Hide(existing, (previous ?? new Entry()) with { Source = source });
+                Hide(existing, (previous ?? new Entry()) with { Source = source, Scope = ScopeOf(game) ?? previous?.Scope });
                 continue;
             }
             if (!eligible) continue;
@@ -224,18 +235,29 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
             _changes.Ids.Add(requested, id);
         }
 
-        // Only a unique recorded source can justify hiding an omitted product.
-        if (!includeUninstalled)
+        // Remove omitted managed shortcuts only when their recorded ownership is unique and their source is enabled.
+        var toRemove = new List<SteamShortcut>();
+        foreach (var sc in shortcuts)
         {
-            foreach (var sc in shortcuts)
-            {
-                if (sc.AppId != 0 && !accountedFor.Contains(sc.AppId) && byId[sc.AppId].Count() == 1 &&
-                    _entries.TryGetValue(sc.AppId, out var owner) && !string.IsNullOrWhiteSpace(owner.Source) && known[owner.Source].Count() == 1 &&
-                    sc.IsManagedBySteamSync && (sc.Tags.Contains(UninstalledTag) || sc.Tags.Contains("Installing")) &&
-                    !sc.Tags.Contains(InstalledTag))
-                    Hide(sc, owner);
-            }
+            if (sc.AppId == 0 || accountedFor.Contains(sc.AppId) || byId[sc.AppId].Count() != 1 ||
+                !_entries.TryGetValue(sc.AppId, out var owner) || string.IsNullOrWhiteSpace(owner.Source) ||
+                known[owner.Source].Count() != 1 || !sc.IsManagedBySteamSync)
+                continue;
+            if (isSourceEnabled != null && !isSourceEnabled(owner.Source, owner.Scope))
+                continue;
+            toRemove.Add(sc);
         }
+        foreach (var sc in toRemove) Remove(shortcuts, sc, sc.AppId);
+    }
+
+    private static string? ScopeOf(DetectedGame game) =>
+        string.IsNullOrWhiteSpace(game.SourceScope) ? null : game.SourceScope;
+
+    private void Remove(List<SteamShortcut> shortcuts, SteamShortcut shortcut, uint id)
+    {
+        shortcuts.Remove(shortcut);
+        if (_entries.Remove(id)) _stateChanged = true;
+        _changes.Removed++;
     }
 
     private static IEnumerable<string> Titles(DetectedGame game)
@@ -354,7 +376,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
             changed = true;
         }
         // Save our default separately from any command restored from Steam.
-        Save(sc.AppId, supplied with { AddedVrTag = ownsVrTag });
+        Save(sc.AppId, supplied with { AddedVrTag = ownsVrTag, Scope = ScopeOf(game) ?? old?.Scope });
         return changed;
     }
 }

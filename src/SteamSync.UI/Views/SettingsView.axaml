@@ -54,6 +54,62 @@
         </StackPanel>
       </Border>
 
+      <!-- Launcher Priority -->
+      <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*, Auto">
+            <TextBlock Grid.Column="0" Text="Launcher Priority" FontWeight="SemiBold" FontSize="15" Foreground="White" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" Content="Reset Default" Command="{Binding ResetLauncherPriorityCommand}"
+                    Background="#2d2d36" Foreground="#e0e0ea" CornerRadius="6" Padding="10,5" FontSize="12"/>
+          </Grid>
+          <TextBlock Text="Drag and drop launchers (or use ↑ / ↓) to order preference when avoiding duplicate games. Higher entries take priority. Click Save Settings to apply persistently."
+                     Foreground="#9e9ea8" FontSize="13" TextWrapping="Wrap"/>
+
+          <ListBox x:Name="LauncherPriorityList" ItemsSource="{Binding LauncherPriority}"
+                   Background="#141418" CornerRadius="6" Padding="4"
+                   DragDrop.AllowDrop="True">
+            <ListBox.Styles>
+              <Style Selector="ListBoxItem">
+                <Setter Property="Padding" Value="6,4"/>
+                <Setter Property="Margin" Value="0,1"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="CornerRadius" Value="4"/>
+                <Setter Property="Cursor" Value="SizeNorthSouth"/>
+              </Style>
+            </ListBox.Styles>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:LauncherPriorityItem">
+                <Grid ColumnDefinitions="Auto, 28, *, Auto, Auto" Background="Transparent" VerticalAlignment="Center">
+                  <TextBlock Grid.Column="0" Text="⋮⋮" Foreground="#6b6b78" FontSize="14"
+                             VerticalAlignment="Center" Margin="2,0,10,0" ToolTip.Tip="Drag to reorder"/>
+                  <Border Grid.Column="1" Background="#2a2a34" CornerRadius="4" Width="22" Height="22"
+                          VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <TextBlock Text="{Binding Rank}" Foreground="#93c5fd" FontSize="12" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <TextBlock Grid.Column="2" Text="{Binding DisplayName}" Foreground="#e0e0ea" FontSize="13"
+                             VerticalAlignment="Center" Margin="6,0,0,0"/>
+                  <Button Grid.Column="3" Content="↑" Width="28" Height="26" Padding="0" Margin="0,0,4,0"
+                          HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          Background="#2a2a34" Foreground="#e0e0ea" CornerRadius="4"
+                          IsEnabled="{Binding CanMoveUp}"
+                          ToolTip.Tip="Move up (higher priority)"
+                          Command="{Binding $parent[UserControl].((vm:SettingsViewModel)DataContext).MovePriorityUpCommand}"
+                          CommandParameter="{Binding}"/>
+                  <Button Grid.Column="4" Content="↓" Width="28" Height="26" Padding="0"
+                          HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                          Background="#2a2a34" Foreground="#e0e0ea" CornerRadius="4"
+                          IsEnabled="{Binding CanMoveDown}"
+                          ToolTip.Tip="Move down (lower priority)"
+                          Command="{Binding $parent[UserControl].((vm:SettingsViewModel)DataContext).MovePriorityDownCommand}"
+                          CommandParameter="{Binding}"/>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+      </Border>
+
       <!-- Custom Directories -->
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">
