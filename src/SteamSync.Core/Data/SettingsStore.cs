@@ -56,6 +56,7 @@ public sealed class SettingsStore
             }
         }
         settings.LauncherPriority = AppSettings.NormalizeLauncherPriority(settings.LauncherPriority);
+        settings.AutoSyncMinutes = Math.Clamp(settings.AutoSyncMinutes, 2, 1440);
         return settings;
     }
 

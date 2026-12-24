@@ -20,6 +20,54 @@ public partial class SettingsViewModel : ViewModelBase
         ? "Native Steam ownership checks are off. Set STEAMSYNC_STEAM_WEB_API_KEY and restart SteamSync to enable them."
         : "Steam Web API key detected. Sync checks ownership for each selected profile. See Logs for unavailable libraries.";
 
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    private bool _canSaveDuringSync = true;
+
+    // This switch commits only the opt-in. Never implicitly save unrelated form edits.
+    public bool AutoSyncEnabled
+    {
+        get => _store.Current.AutoSyncEnabled;
+        set
+        {
+            if (value == AutoSyncEnabled) return;
+            if (SaveSwitch(s => s.AutoSyncEnabled = value, out var error))
+            {
+                AutomationMessage = AutomationSummary();
+                Saved?.Invoke();
+            }
+            else AutomationMessage = error;
+            OnPropertyChanged();
+        }
+    }
+
+    [ObservableProperty] private string _automationMessage = "";
+    private string AutomationSummary() => !AutoSyncEnabled ? "Automatic sync is off." :
+        _store.Current.SelectedProfiles is not { Count: > 0 }
+            ? "Discovery is on. Select a Steam profile and save settings to sync."
+            : $"Automatic sync is on. First check after 10 seconds, then every {_store.Current.AutoSyncMinutes} minutes.";
+
+    private bool SaveSwitch(Action<AppSettings> change, out string error)
+    {
+        error = "Wait for the current operation to finish.";
+        if (!CanSaveDuringSync) return false;
+        if (_store.LoadError != null)
+        {
+            error = "Repair and save Settings before changing this option.";
+            return false;
+        }
+        try { _store.Save(change); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Text.Json.JsonException)
+        {
+            error = $"Could not save this option. {ex.Message}";
+            return false;
+        }
+    }
+
+    [ObservableProperty]
+    private int _autoSyncMinutes;
+
     private bool NeedsSetup => _store.LoadError == null && !_store.Current.SteamGridDbSetupDismissed &&
         string.IsNullOrWhiteSpace(_store.Current.SteamGridDbApiKey);
 
@@ -84,6 +132,8 @@ public partial class SettingsViewModel : ViewModelBase
         _store = store;
         var settings = store.Current;
         SteamGridDbApiKey = settings.SteamGridDbApiKey;
+        AutomationMessage = AutomationSummary();
+        AutoSyncMinutes = settings.AutoSyncMinutes;
         DetectEpic = settings.DetectEpic;
         DetectGog = settings.DetectGog;
         DetectUbisoft = settings.DetectUbisoft;
@@ -169,14 +219,16 @@ public partial class SettingsViewModel : ViewModelBase
         catch (Exception ex) { StatusMessage = $"Could not load Steam profiles. {ex.Message}"; }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSaveDuringSync))]
     private void SaveSettings()
     {
+        if (!CanSaveDuringSync) return;
         try
         {
             _store.Save(settings =>
             {
                 settings.SteamGridDbApiKey = SteamGridDbApiKey.Trim();
+                settings.AutoSyncMinutes = AutoSyncMinutes;
                 if (_pendingReviewPrompt is bool show) settings.ShowMatchReviewPrompt = show;
                 if (Profiles.Count != 0)
                     settings.SelectedProfiles = Profiles.Where(p => p.Selected).Select(p => p.Id).ToList();
@@ -190,13 +242,17 @@ public partial class SettingsViewModel : ViewModelBase
                 settings.CustomScanDirectories = CustomScanDirectories.ToList();
                 settings.LauncherPriority = LauncherPriority.Select(p => p.PlatformId).ToList();
             });
+            AutoSyncMinutes = _store.Current.AutoSyncMinutes;
+            AutomationMessage = AutomationSummary();
             _pendingReviewPrompt = null;
             StatusMessage = "Settings saved successfully.";
         }
         catch (Exception ex)
         {
             StatusMessage = $"Error saving settings: {ex.Message}";
+            return;
         }
+        Saved?.Invoke();
     }
 
     [RelayCommand]

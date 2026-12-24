@@ -35,6 +35,38 @@ public sealed class SteamOwnershipTests : IDisposable
         SteamAppId = id, OfficialSteamAppId = 99, IsInstalled = true, IsOwned = true, ExePath = @"C:\drive.exe"
     };
 
+    [Fact]
+    public async Task AutomatedWorkflowOnlyWritesArtworkForNonOwningProfile()
+    {
+        var path = _root.FullName;
+        var settings = new Data.SettingsStore(Path.Combine(path, "preferences.json"));
+        settings.Save(s =>
+        {
+            s.SteamInstallPath = path;
+            s.SelectedProfiles = ["1", "2"];
+            s.AutoSyncEnabled = true;
+            s.SteamGridDbApiKey = "fixture";
+        });
+        _api.Response = """{"response":{"game_count":1,"games":[{"appid":1,"name":"Fixture 00001"}]}}""";
+        var log = new SyncLogger(false);
+        using var provider = new BenchmarkFixture(1);
+        var detector = new Detection.GameDetectionService(log);
+        detector.RegisterDetector(provider);
+        var workflow = new LibraryWorkflow(path, log, provider, _client, new SteamOwnership(_http, "AB12", _clock));
+        var vm = new UI.ViewModels.GameListViewModel(settings, path, log, workflow);
+        await vm.RunAutomaticAsync(detector);
+        Assert.False(File.Exists(PathFor("1")));
+        Assert.False(Directory.Exists(SteamPathResolver.GetGridPath("1", path)));
+        Assert.Single(ShortcutsVdfParser.Parse(PathFor("2")));
+        Assert.Equal(5, workflow.GridWrites);
+        Assert.True(Assert.Single(workflow.Load()).ArtworkCached);
+        await vm.RunAutomaticAsync(detector);
+        Assert.Equal(0, workflow.GridWrites);
+        Assert.Equal(2, _api.Requests);
+        Assert.Equal(5, provider.Downloads);
+        await vm.ShutdownAsync();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -83,6 +83,37 @@ public sealed class SteamGridDbSetupTests : IDisposable
         Assert.False(File.Exists(FilePath));
     }
 
+    [Fact]
+    public void ExistingPreferencesDefaultToManualAndAutomationOnlyChangesWhenIdle()
+    {
+        File.WriteAllText(FilePath, """{"SelectedProfiles":["42"]}""");
+        var settings = new SettingsViewModel(new SettingsStore(FilePath));
+        Assert.False(settings.AutoSyncEnabled);
+        Assert.Equal(15, settings.AutoSyncMinutes);
+        var saves = 0;
+        settings.Saved += () => saves++;
+        settings.CanSaveDuringSync = false;
+        settings.AutoSyncEnabled = true;
+        settings.AutoSyncMinutes = 0;
+        Assert.False(settings.SaveSettingsCommand.CanExecute(null));
+        settings.SaveSettingsCommand.Execute(null);
+        Assert.False(new SettingsStore(FilePath).Current.AutoSyncEnabled);
+        settings.CanSaveDuringSync = true;
+        settings.AutoSyncEnabled = true;
+        Assert.True(new SettingsStore(FilePath).Current.AutoSyncEnabled);
+        Assert.Equal(1, saves);
+        Assert.Equal(15, new SettingsStore(FilePath).Current.AutoSyncMinutes);
+        settings.SaveSettingsCommand.Execute(null);
+        Assert.Equal(2, saves);
+        var reopened = new SettingsStore(FilePath);
+        Assert.True(reopened.Current.AutoSyncEnabled);
+        Assert.Equal(2, reopened.Current.AutoSyncMinutes);
+        Assert.Equal("42", Assert.Single(reopened.Current.SelectedProfiles!));
+        settings.AutoSyncEnabled = false;
+        Assert.False(new SettingsStore(FilePath).Current.AutoSyncEnabled);
+        Assert.Equal(3, saves);
+    }
+
     private sealed class Provider(int code) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

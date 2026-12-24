@@ -17,6 +17,7 @@ public partial class MainWindow : Window
             await window.ShowDialog(this);
             vm.Settings.FinishSetup();
         }
+        if (!_closing) vm.StartAutomation();
     }
 
     protected override async void OnClosing(WindowClosingEventArgs e)

@@ -26,6 +26,23 @@
         </StackPanel>
       </Border>
 
+      <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
+        <StackPanel Spacing="10">
+          <TextBlock Text="Automatic sync" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
+          <CheckBox IsChecked="{Binding AutoSyncEnabled, Mode=TwoWay}" IsEnabled="{Binding CanSaveDuringSync}" Content="Check for game changes while SteamSync is open"/>
+          <TextBlock Text="{Binding AutomationMessage}" TextWrapping="Wrap" Foreground="#a8cbff"/>
+          <StackPanel Orientation="Horizontal" Spacing="12" IsEnabled="{Binding AutoSyncEnabled}">
+            <TextBlock Text="Check every (minutes)" VerticalAlignment="Center"/>
+            <NumericUpDown Value="{Binding AutoSyncMinutes, Mode=TwoWay}" Minimum="2" Maximum="1440"
+                           FormatString="0" Increment="1" Width="140"/>
+          </StackPanel>
+          <TextBlock Text="The switch saves immediately. Use Save Settings for profiles, sources and interval changes."
+                     Foreground="#b8b8c5" FontSize="13" TextWrapping="Wrap"/>
+          <TextBlock Text="Only selected profiles are updated. Existing artwork may update on disk while Steam runs. Shortcuts wait for exit. SteamSync never restarts Steam automatically."
+                     Foreground="#9e9ea8" FontSize="13" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+
       <!-- API Keys -->
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">
@@ -150,6 +167,7 @@
       <!-- Save -->
       <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
         <Button Command="{Binding SaveSettingsCommand}" Content="Save Settings" Classes="accent" Padding="20,10" CornerRadius="6" FontWeight="SemiBold"/>
+        <TextBlock Text="Save after the current operation finishes." IsVisible="{Binding !CanSaveDuringSync}" VerticalAlignment="Center"/>
         <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" Foreground="#4ade80" FontWeight="Medium"/>
       </StackPanel>
 

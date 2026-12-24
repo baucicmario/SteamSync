@@ -14,6 +14,16 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
     private readonly SteamOwnership? _ownership = ownership ??
         (handler == null && process == null ? new SteamOwnership() : null);
 
+    public bool IsSteamRunning(AppSettings settings)
+    {
+        if (process != null) return process.IsRunning();
+        var root = settings.SteamInstallPath ?? SteamPathResolver.GetSteamInstallPath()
+            ?? throw new InvalidOperationException("Steam installation not found.");
+        return new SteamProcessManager(root).IsRunning();
+    }
+
+    public IReadOnlyCollection<string> CompletedSources { get; private set; } = [];
+
     public int CacheWrites { get; private set; }
     public int GridWrites { get; private set; }
     public int VariantsGenerated { get; private set; }
@@ -47,6 +57,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             message => logger.Log("Detection", message),
             settings.PrioritiseLaunchers, settings.LauncherPriority, settings.IncludeUninstalledGames,
             game => Enabled(game, settings));
+        CompletedSources = detection.CompletedSources;
         return games.GetAll();
     }
 
@@ -176,7 +187,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
     }
 
     public async Task<SyncResult> SyncAsync(AppSettings settings, bool force, CancellationToken ct,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null, IReadOnlyCollection<string>? completedSources = null)
     {
         if (settings.SelectedProfiles is not { Count: > 0 } profiles)
             throw new InvalidOperationException("Choose Steam profiles in Settings and save before syncing.");
@@ -190,10 +201,46 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         var candidates = Load().Where(g => Enabled(g, settings)).ToList();
         var selected = candidates.Where(g => g.IsSelected &&
             (g.IsInstalled || settings.IncludeUninstalledGames && g.IsOwned)).ToList();
+        SyncResult? live = null;
+        if (!force && IsSteamRunning(settings))
+        {
+            live = new SyncResult { ShortcutsDeferred = true };
+            foreach (var profile in profiles.Distinct())
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var path = SteamPathResolver.GetShortcutsVdfPath(profile, root)
+                        ?? throw new IOException("Profile unavailable.");
+                    live.ProfileAppIds[profile] = new ShortcutProfile(path).ExistingArtworkIds(selected, ct);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+                    or System.Text.Json.JsonException or FormatException)
+                {
+                    live.Errors.Add($"Profile {profile}: artwork deferred. {ex.Message}");
+                }
+            }
+            var mapped = live.ProfileAppIds.Values.SelectMany(map => map.Keys).ToHashSet();
+            selected.RemoveAll(game => !mapped.Contains(game.SteamAppId));
+            live.Messages.Add("Steam running. Checked existing artwork only. Shortcut changes require Steam to exit.");
+        }
         using var media = CreateMediaService(settings);
         progress?.Report("Checking saved matches and VR status…");
         MediaRowsSaved = 0;
         await EnrichAndSaveAsync(media, selected, ct);
+
+        if (live != null && _ownership?.Enabled == true && selected.Any(g => g.OfficialSteamAppId is > 0))
+        {
+            foreach (var (profile, map) in live.ProfileAppIds)
+            {
+                if (map.Count == 0) continue;
+                var snapshot = await _ownership.ReadAsync(profile, ct);
+                if (snapshot.Owned == null)
+                    live.Messages.Add($"Profile {profile}: ownership unavailable during artwork check.");
+                else
+                    foreach (var game in selected.Where(snapshot.Owned.Contains)) map.Remove(game.SteamAppId);
+            }
+        }
 
         async Task Artwork(SyncResult result, CancellationToken token)
         {
@@ -233,6 +280,12 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             VariantsGenerated = media.VariantsGenerated;
             foreach (var game in selected)
             {
+                if (result.ShortcutsDeferred)
+                {
+                    game.ArtworkCached = complete[game.Id] && profiles.All(p =>
+                        result.ProfileAppIds.TryGetValue(p, out var map) && map.ContainsKey(game.SteamAppId));
+                    continue;
+                }
                 bool Native(string profile) => result.NativeAppIds.TryGetValue(profile, out var native)
                     && native.Contains(game.SteamAppId);
                 if (profiles.All(Native)) continue;
@@ -246,10 +299,13 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
 
         progress?.Report("Checking shortcuts…");
         var injector = new SteamInjectorService(logger, root, process, _ownership);
-        bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings);
-        var sync = force
+        // An unattended scan must not infer deletion from a missing inventory or disconnected drive.
+        bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings) &&
+            (completedSources == null || completedSources.Contains(
+                string.IsNullOrEmpty(scope) ? source.Split(':', 2)[0] : scope, StringComparer.OrdinalIgnoreCase));
+        var sync = live ?? (force
             ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork, SourceEnabled)
-            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, SourceEnabled);
+            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, SourceEnabled));
         if (!force) await Artwork(sync, ct);
         if (media.Failures > 0) sync.Errors.Add($"{media.Failures} media requests or file operations failed. Check Logs.");
         foreach (var message in sync.Messages.Concat(sync.Errors)) logger.Log("Sync", message);

@@ -110,6 +110,40 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         return journal;
     }
 
+    // Deleted shortcuts still reserve their IDs, but only entries present in this
+    // profile can compete for a source. Count hidden entries too to avoid guessing.
+    private static ILookup<string, uint> PresentSources(Dictionary<uint, Entry> entries,
+        ILookup<uint, SteamShortcut> byId) =>
+        entries.Where(e => e.Value.Source != null && byId.Contains(e.Key))
+            .ToLookup(e => e.Value.Source!, e => e.Key, StringComparer.OrdinalIgnoreCase);
+
+    // Steam owns the running client's VDF. Never recover a journal, infer a legacy
+    // match or reserve a new shortcut ID in the artwork-only path.
+    internal Dictionary<uint, uint> ExistingArtworkIds(IReadOnlyList<DetectedGame> selected, CancellationToken ct)
+    {
+        var ids = new Dictionary<uint, uint>();
+        if (ShortcutsVdfWriter.ReadExisting(_pending) != null)
+            throw new IOException("Pending shortcut recovery. Retry after Steam exits.");
+        var entries = ReadJournal(_state)?.Entries;
+        if (entries == null || ShortcutsVdfWriter.ReadExisting(path) is not { } bytes) return ids;
+        var shortcuts = ShortcutsVdfParser.Parse(bytes).ToLookup(s => s.AppId);
+        var sources = PresentSources(entries, shortcuts);
+        foreach (var group in selected.GroupBy(g => g.SteamAppId))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (group.Key == 0 || group.Count() != 1) continue;
+            var game = group.First();
+            if (string.IsNullOrWhiteSpace(game.SourceId)) continue;
+            var matches = sources[game.SourcePlatform + ":" + game.SourceId];
+            if (matches.Count() != 1) continue;
+            var actual = matches.First();
+            if (actual != 0 && shortcuts[actual].Count() == 1 &&
+                shortcuts[actual].First() is { IsManagedBySteamSync: true, IsHidden: false })
+                ids.Add(group.Key, actual);
+        }
+        return ids;
+    }
+
     private Dictionary<uint, Entry> Recover(byte[]? current)
     {
         var pending = ReadJournal(_pending);
@@ -137,8 +171,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         var byId = shortcuts.ToLookup(s => s.AppId);
         var candidates = games.ToLookup(g => g.SteamAppId != 0 || string.IsNullOrWhiteSpace(g.ExePath)
             ? g.SteamAppId : AppIdGenerator.GenerateShortcutAppId(g.ExePath, g.Title));
-        var known = _entries.Where(kv => kv.Value.Source != null && byId.Contains(kv.Key))
-            .ToLookup(kv => kv.Value.Source!, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
+        var known = PresentSources(_entries, byId);
         var legacy = shortcuts.Where(s => s.IsManagedBySteamSync && _entries.GetValueOrDefault(s.AppId)?.Source == null)
             .ToLookup(s => s.AppName, StringComparer.OrdinalIgnoreCase);
         var titles = games.SelectMany(g => Titles(g).Select(title => (title, game: g)))

@@ -79,11 +79,12 @@ public partial class GameListViewModel : ViewModelBase
 
     public SyncLogger Logger => _logger;
 
-    public GameListViewModel(SettingsStore settings, string directory, SyncLogger logger)
+    public GameListViewModel(SettingsStore settings, string directory, SyncLogger logger,
+        LibraryWorkflow? workflow = null)
     {
         _settings = settings;
         _logger = logger;
-        _workflow = new LibraryWorkflow(directory, logger);
+        _workflow = workflow ?? new LibraryWorkflow(directory, logger);
         _includeUninstalledGames = settings.Current.IncludeUninstalledGames;
         _prioritiseLaunchers = settings.Current.PrioritiseLaunchers;
     }
@@ -201,7 +202,10 @@ public partial class GameListViewModel : ViewModelBase
 
     public async Task ShutdownAsync()
     {
+        _closing = true;
+        _schedule?.Cancel();
         _active?.Cancel();
+        await _loop;
         if (_finished != null) await _finished.Task;
         await ReportSaveErrorAsync(PendingPreferences());
     }
@@ -280,21 +284,37 @@ public partial class GameListViewModel : ViewModelBase
     [RelayCommand]
     private Task ForceSyncAsync() => PerformSync(true);
 
-    private Task PerformSync(bool force) => RunAsync("Syncing…", async ct =>
+    private Task PerformSync(bool force) => RunAsync("Syncing...",
+        ct => SyncAsync(_settings.Current, force, ct));
+
+    private async Task SyncAsync(AppSettings settings, bool force, CancellationToken ct,
+        IReadOnlyCollection<string>? completedSources = null)
     {
-        var settings = _settings.Current;
         var progress = new Progress<string>(message =>
         {
             if (_active?.Token != ct) return;
             StatusMessage = message;
             SyncProgress = Math.Min(90, SyncProgress + 30);
         });
-        var result = await Task.Run(() => _workflow.SyncAsync(settings, force, ct, progress), ct);
-        Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
+        var result = await Task.Run(() => _workflow.SyncAsync(settings, force, ct, progress, completedSources), ct);
+        Display(await Task.Run(_workflow.Load, ct), promptForReview: completedSources == null || IsReviewPromptVisible);
+        _waitingForExit = result.ShortcutsDeferred;
+        if (_waitingForExit)
+        {
+            StatusMessage = result.HasErrors ? result.Errors[0] :
+                $"Steam open. {_workflow.GridWrites} artwork files updated. " +
+                (settings.AutoSyncEnabled ? "Shortcuts pending until exit." : "Sync again after exit.");
+            return;
+        }
+        if (!result.HasErrors)
+        {
+            _lastSuccess = DateTime.Now;
+            UpdateAutomationStatus();
+        }
         StatusMessage = result.HasErrors ? result.Errors[0] :
             $"Added {result.ShortcutsAdded}, updated {result.ShortcutsUpdated}, removed {result.ShortcutsRemoved}. " +
             (result.Messages.Count == 0 ? "Sync complete." : $"{result.Messages.Count} warnings. Check Logs.");
-    });
+    }
 
     private void ApplySelectionChanges(Func<List<DetectedGame>> select)
     {
@@ -425,6 +445,7 @@ public partial class GameListViewModel : ViewModelBase
         if (game == null || IsBusy) return;
         var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
         if (desktop?.MainWindow == null) return;
+        _editing = true;
         try
         {
             await using var vm = new FixMatchViewModel(game, _workflow.CreateMediaService(_settings.Current));
@@ -451,6 +472,7 @@ public partial class GameListViewModel : ViewModelBase
             StatusMessage = $"Could not fix match. {ex.Message}";
             _logger.LogError("Match", "Could not fix match", ex);
         }
+        finally { _editing = false; }
     }
 
     [RelayCommand]
@@ -458,6 +480,7 @@ public partial class GameListViewModel : ViewModelBase
     {
         if (game == null || IsBusy) return;
 
+        _editing = true;
         try
         {
             var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
@@ -492,6 +515,7 @@ public partial class GameListViewModel : ViewModelBase
             StatusMessage = $"Error editing game: {ex.Message}";
             _logger.LogError("UI", "Error editing game", ex);
         }
+        finally { _editing = false; }
     }
 
     [RelayCommand]
@@ -499,6 +523,7 @@ public partial class GameListViewModel : ViewModelBase
     {
         if (game == null || IsBusy) return;
 
+        _editing = true;
         try
         {
             var desktop = Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
@@ -549,6 +574,7 @@ public partial class GameListViewModel : ViewModelBase
             StatusMessage = $"Failed to browse executable: {ex.Message}";
             _logger.LogError("UI", "Failed to browse executable", ex);
         }
+        finally { _editing = false; }
     }
 
     [RelayCommand]
