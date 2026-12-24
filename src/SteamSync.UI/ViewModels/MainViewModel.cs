@@ -15,6 +15,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly GameListViewModel _gameListViewModel;
     private readonly SettingsViewModel _settingsViewModel;
 
+    public SettingsViewModel Settings => _settingsViewModel;
+
     public MainViewModel()
     {
         var logger = new SyncLogger(writeToDisk: true, post: action => Avalonia.Threading.Dispatcher.UIThread.Post(action));

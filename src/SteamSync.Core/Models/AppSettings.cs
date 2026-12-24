@@ -7,6 +7,7 @@ public class AppSettings
 {
     /// <summary>SteamGridDB API key (Bearer token).</summary>
     public string SteamGridDbApiKey { get; set; } = string.Empty;
+    public bool SteamGridDbSetupDismissed { get; set; }
 
     /// <summary>Default launcher preference order from highest to lowest priority.</summary>
     public static readonly string[] DefaultLauncherPriority =

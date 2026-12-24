@@ -7,6 +7,18 @@ public partial class MainWindow : Window
     private bool _closing;
     private bool _ready;
 
+    protected override async void OnOpened(System.EventArgs e)
+    {
+        base.OnOpened(e);
+        if (DataContext is not ViewModels.MainViewModel vm) return;
+        if (vm.Settings.CreateSetup() is { } setup)
+        {
+            var window = new SteamGridDbSetupWindow { DataContext = setup };
+            await window.ShowDialog(this);
+            vm.Settings.FinishSetup();
+        }
+    }
+
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);

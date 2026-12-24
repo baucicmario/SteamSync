@@ -20,6 +20,21 @@ public partial class SettingsViewModel : ViewModelBase
         ? "Native Steam ownership checks are off. Set STEAMSYNC_STEAM_WEB_API_KEY and restart SteamSync to enable them."
         : "Steam Web API key detected. Sync checks ownership for each selected profile. See Logs for unavailable libraries.";
 
+    private bool NeedsSetup => _store.LoadError == null && !_store.Current.SteamGridDbSetupDismissed &&
+        string.IsNullOrWhiteSpace(_store.Current.SteamGridDbApiKey);
+
+    public SteamGridDbSetupViewModel? CreateSetup() => NeedsSetup ? new(_store) : null;
+
+    public void FinishSetup()
+    {
+        SteamGridDbApiKey = _store.Current.SteamGridDbApiKey;
+        if (!NeedsSetup) return;
+        try { _store.Save(s => s.SteamGridDbSetupDismissed = true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            StatusMessage = "Could not save your SteamGridDB setup preference. You may be prompted again.";
+        }
+    }
     public ObservableCollection<SteamProfileChoice> Profiles { get; } = new();
     public ObservableCollection<LauncherPriorityItem> LauncherPriority { get; } = new();
 

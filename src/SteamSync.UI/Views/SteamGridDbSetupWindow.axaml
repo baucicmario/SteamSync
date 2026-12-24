@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:SteamSync.UI.ViewModels"
+        x:Class="SteamSync.UI.Views.SteamGridDbSetupWindow"
+        x:DataType="vm:SteamGridDbSetupViewModel" x:CompileBindings="True"
+        Title="SteamSync · Artwork setup" WindowStartupLocation="CenterOwner"
+        Width="520" Height="495" MinWidth="420" MinHeight="330" Background="#18181e" Foreground="#f4f4f6">
+  <ScrollViewer>
+    <StackPanel Margin="26" Spacing="14">
+      <TextBlock Text="Add artwork to your Steam library" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="SteamGridDB is a community library of game artwork. A free API key lets SteamSync find matching games and download covers, banners, logos and icons." TextWrapping="Wrap"/>
+      <StackPanel IsVisible="{Binding !Saved}" Spacing="12">
+        <TextBlock Text="1. Sign in or create a free SteamGridDB account." TextWrapping="Wrap"/>
+        <HyperlinkButton Content="Open SteamGridDB API preferences ↗"
+                         NavigateUri="https://www.steamgriddb.com/profile/preferences/api"/>
+        <TextBlock Text="2. Generate an API key in preferences, copy it and paste it below." TextWrapping="Wrap"/>
+        <TextBox PasswordChar="*" PlaceholderText="SteamGridDB API key" Text="{Binding Key, Mode=TwoWay}"
+                 IsEnabled="{Binding !ValidateAndSaveCommand.IsRunning}"/>
+        <TextBlock Text="You can skip this step and add or change your key later in Settings → API Integration. Keys are saved locally in plain text."
+                   Foreground="#b8b8c5" FontSize="13" TextWrapping="Wrap"/>
+      </StackPanel>
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#a8cbff"/>
+      <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+        <Button Content="Skip" Click="Dismiss" IsVisible="{Binding !Saved}"/>
+        <Button Content="Validate and save" Command="{Binding ValidateAndSaveCommand}" IsVisible="{Binding !Saved}" Classes="accent"/>
+        <Button Content="Continue" Click="Dismiss" IsVisible="{Binding Saved}" Classes="accent"/>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
