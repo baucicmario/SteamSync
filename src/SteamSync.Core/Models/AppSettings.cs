@@ -8,6 +8,12 @@ public class AppSettings
     /// <summary>SteamGridDB API key (Bearer token).</summary>
     public string SteamGridDbApiKey { get; set; } = string.Empty;
     public bool SteamGridDbSetupDismissed { get; set; }
+    public string? OwnedDebuggerMarkerId { get; set; }
+    public bool? LiveArtworkEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UseLiveArtwork => LiveArtworkEnabled ??
+        (Environment.GetEnvironmentVariable("STEAMSYNC_LIVE_ARTWORK") == "1");
+
     public bool AutoSyncEnabled { get; set; }
     public int AutoSyncMinutes { get; set; } = 15;
 

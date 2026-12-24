@@ -22,6 +22,8 @@ public partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SaveSettingsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(EnableLiveArtworkCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DisableLiveArtworkCommand))]
     private bool _canSaveDuringSync = true;
 
     // This switch commits only the opt-in. Never implicitly save unrelated form edits.
@@ -42,6 +44,19 @@ public partial class SettingsViewModel : ViewModelBase
     }
 
     [ObservableProperty] private string _automationMessage = "";
+    [ObservableProperty] private string _liveArtworkMessage = "";
+    public bool LiveArtworkEnabled
+    {
+        get => _store.Current.UseLiveArtwork;
+        set
+        {
+            if (value == LiveArtworkEnabled) return;
+            if (value) EnableLiveArtwork();
+            else DisableLiveArtwork();
+            OnPropertyChanged();
+        }
+    }
+
     private string AutomationSummary() => !AutoSyncEnabled ? "Automatic sync is off." :
         _store.Current.SelectedProfiles is not { Count: > 0 }
             ? "Discovery is on. Select a Steam profile and save settings to sync."
@@ -63,6 +78,58 @@ public partial class SettingsViewModel : ViewModelBase
             error = $"Could not save this option. {ex.Message}";
             return false;
         }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSaveDuringSync))]
+    private void EnableLiveArtwork()
+    {
+        if (!CanSaveDuringSync) return;
+        var root = _store.Current.SteamInstallPath ?? SteamPathResolver.GetSteamInstallPath();
+        if (root == null || !File.Exists(Path.Combine(root, "steam.exe")))
+        {
+            LiveArtworkMessage = "Steam installation not found. Check the Steam path first.";
+            return;
+        }
+        if (_store.LoadError != null)
+        {
+            LiveArtworkMessage = "Repair and save Settings before enabling the debugger.";
+            return;
+        }
+        var previous = _store.Current.OwnedDebuggerMarkerId;
+        try
+        {
+            var owner = SteamDebuggerMarker.Enable(root, previous);
+            if (!SaveSwitch(s => { s.LiveArtworkEnabled = true; s.OwnedDebuggerMarkerId = owner; }, out var error))
+            {
+                if (owner != previous && !SteamDebuggerMarker.RemoveOwned(root, owner))
+                    error += " Debugger marker remains.";
+                LiveArtworkMessage = error;
+            }
+            else LiveArtworkMessage = "Enabled. Restart Steam if live updates are unavailable.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LiveArtworkMessage = "Could not create the Steam debugger marker. Check folder permissions.";
+        }
+        OnPropertyChanged(nameof(LiveArtworkEnabled));
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSaveDuringSync))]
+    private void DisableLiveArtwork()
+    {
+        if (!CanSaveDuringSync) return;
+        var owner = _store.Current.OwnedDebuggerMarkerId;
+        var root = _store.Current.SteamInstallPath ?? SteamPathResolver.GetSteamInstallPath();
+        if (!SaveSwitch(s => s.LiveArtworkEnabled = false, out var error))
+        {
+            LiveArtworkMessage = error;
+            return;
+        }
+        bool removed = root != null && SteamDebuggerMarker.RemoveOwned(root, owner);
+        LiveArtworkMessage = removed
+            ? "Off. Fully exit Steam to close an active debugger."
+            : "Refresh off. Debugger marker left in place. Steam may still allow debugging.";
+        OnPropertyChanged(nameof(LiveArtworkEnabled));
     }
 
     [ObservableProperty]
@@ -133,6 +200,7 @@ public partial class SettingsViewModel : ViewModelBase
         var settings = store.Current;
         SteamGridDbApiKey = settings.SteamGridDbApiKey;
         AutomationMessage = AutomationSummary();
+        LiveArtworkMessage = LiveArtworkEnabled ? "Live refresh requested. Steam must start with debugging enabled." : "Live refresh is off.";
         AutoSyncMinutes = settings.AutoSyncMinutes;
         DetectEpic = settings.DetectEpic;
         DetectGog = settings.DetectGog;

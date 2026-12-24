@@ -114,6 +114,66 @@ public sealed class SteamGridDbSetupTests : IDisposable
         Assert.Equal(3, saves);
     }
 
+    [Fact]
+    public void LiveArtworkRequiresClickAndNeverReplacesAnExistingMarker()
+    {
+        var store = new SettingsStore(FilePath);
+        store.Save(s => { s.SteamInstallPath = _root.FullName; s.LiveArtworkEnabled = false; });
+        File.WriteAllText(Path.Combine(_root.FullName, "steam.exe"), "fixture");
+        var marker = Path.Combine(_root.FullName, ".cef-enable-remote-debugging");
+        var vm = new SettingsViewModel(store);
+        vm.AutoSyncEnabled = true;
+        Assert.False(File.Exists(marker));
+        vm.EnableLiveArtworkCommand.Execute(null);
+        Assert.True(new SettingsStore(FilePath).Current.UseLiveArtwork);
+        Assert.Equal(0, new FileInfo(marker).Length);
+        File.WriteAllText(marker, "existing");
+        vm.EnableLiveArtworkCommand.Execute(null);
+        vm.DisableLiveArtworkCommand.Execute(null);
+        Assert.False(new SettingsStore(FilePath).Current.UseLiveArtwork);
+        Assert.Equal("existing", File.ReadAllText(marker));
+        Assert.True(store.Current.AutoSyncEnabled);
+    }
+
+    [Theory]
+    [InlineData("owned")]
+    [InlineData("existing")]
+    [InlineData("replaced")]
+    public void LiveSwitchTracksOnlyTheMarkerItCreatedAcrossSessions(string kind)
+    {
+        var store = new SettingsStore(FilePath);
+        store.Save(s => { s.SteamInstallPath = _root.FullName; s.LiveArtworkEnabled = false; });
+        File.WriteAllText(Path.Combine(_root.FullName, "steam.exe"), "fixture");
+        var marker = Path.Combine(_root.FullName, ".cef-enable-remote-debugging");
+        if (kind == "existing") File.WriteAllText(marker, "");
+        var vm = new SettingsViewModel(store);
+        vm.LiveArtworkEnabled = true;
+        Assert.True(File.Exists(marker));
+        if (kind == "replaced")
+        {
+            File.Move(marker, marker + ".original");
+            File.WriteAllText(marker, "");
+        }
+        var reopened = new SettingsViewModel(new SettingsStore(FilePath));
+        Assert.True(reopened.LiveArtworkEnabled);
+        reopened.LiveArtworkEnabled = false;
+        Assert.False(new SettingsStore(FilePath).Current.UseLiveArtwork);
+        Assert.Equal(kind != "owned", File.Exists(marker));
+    }
+
+    [Fact]
+    public void MarkerFailureRollsBackPreferenceAndReportsProblem()
+    {
+        var store = new SettingsStore(FilePath);
+        store.Save(s => { s.SteamInstallPath = _root.FullName; s.LiveArtworkEnabled = false; });
+        File.WriteAllText(Path.Combine(_root.FullName, "steam.exe"), "fixture");
+        _root.CreateSubdirectory(".cef-enable-remote-debugging");
+        var vm = new SettingsViewModel(store);
+        vm.EnableLiveArtworkCommand.Execute(null);
+        Assert.False(new SettingsStore(FilePath).Current.UseLiveArtwork);
+        Assert.Contains("Could not create", vm.LiveArtworkMessage);
+    }
+
     private sealed class Provider(int code) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)

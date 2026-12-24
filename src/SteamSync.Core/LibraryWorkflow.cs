@@ -206,7 +206,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             (g.IsInstalled || settings.IncludeUninstalledGames && g.IsOwned)).ToList();
         if (replayGameId.HasValue)
         {
-            if (force || Environment.GetEnvironmentVariable("STEAMSYNC_LIVE_ARTWORK") != "1")
+            if (force || !settings.UseLiveArtwork)
                 throw new InvalidOperationException("Enable live artwork in Settings first.");
             selected.RemoveAll(g => g.Id != replayGameId.Value);
         }
@@ -235,7 +235,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         }
         using var media = CreateMediaService(settings);
         using var refresh = live != null && process == null && handler == null &&
-            Environment.GetEnvironmentVariable("STEAMSYNC_LIVE_ARTWORK") == "1"
+            settings.UseLiveArtwork
             ? new SteamArtworkRefresh(logger) : null;
         if (replayGameId.HasValue && refresh == null)
             throw new InvalidOperationException("Start Steam before retrying live artwork.");
