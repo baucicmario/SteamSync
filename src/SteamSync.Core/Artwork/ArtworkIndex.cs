@@ -25,6 +25,8 @@ internal sealed class GridInventory
         }
     }
 
+    public string? RecordedPath(string stem) => _paths.GetValueOrDefault(stem);
+
     public bool Contains(string stem) => _paths.ContainsKey(stem);
 
     public string? GetTarget(string stem, string variant, ArtworkIndex index, string? compatibleVariant = null)
@@ -39,7 +41,9 @@ internal sealed class GridInventory
 /// <summary>Store ownership fingerprints separately from Steam, so edited and pre-existing files are protected.</summary>
 internal sealed class ArtworkIndex
 {
-    public sealed record Output(string Variant, string Hash);
+    public sealed record Output(string Variant, string Hash,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool LivePending = false);
     public ConcurrentDictionary<string, Output> Written { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public ConcurrentDictionary<string, DateTime> MissingUntil { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public ConcurrentDictionary<string, string> Originals { get; init; } = new(StringComparer.OrdinalIgnoreCase);
@@ -61,9 +65,11 @@ internal sealed class ArtworkIndex
         if (MissingUntil.TryRemove(key, out _)) Changed = true;
     }
 
-    public void Remember(string path, string variant, string hash)
+    public void Remember(string path, string variant, string hash, bool livePending = false)
     {
-        Written[path] = new(variant, hash);
+        var next = new Output(variant, hash, livePending);
+        if (Written.GetValueOrDefault(path) == next) return;
+        Written[path] = next;
         Changed = true;
     }
 
@@ -73,6 +79,7 @@ internal sealed class ArtworkIndex
         using var stream = File.OpenRead(path);
         var index = JsonSerializer.Deserialize<ArtworkIndex>(stream);
         if (index is not { Written: not null, MissingUntil: not null, Originals: not null } ||
+            !index.Originals.Values.All(hash => hash is { Length: 64 } && hash.All(char.IsAsciiHexDigit)) ||
             !index.Written.Values.All(output => output is { Hash.Length: 64, Variant.Length: > 0 }))
             throw new InvalidDataException("Invalid artwork index.");
         // JSON creates dictionaries with the default comparer. Never pick an arbitrary

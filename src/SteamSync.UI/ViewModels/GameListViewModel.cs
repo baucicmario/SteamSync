@@ -284,6 +284,22 @@ public partial class GameListViewModel : ViewModelBase
     [RelayCommand]
     private Task ForceSyncAsync() => PerformSync(true);
 
+    [RelayCommand]
+    private Task RetryArtworkAsync(DetectedGame? game)
+    {
+        if (game == null) return Task.CompletedTask;
+        var id = game.Id;
+        return RunAsync("Retrying live artwork...", async ct =>
+        {
+            var settings = _settings.Current;
+            var result = await Task.Run(() => _workflow.SyncAsync(settings, false, ct, replayGameId: id), ct);
+            StatusMessage = result.HasErrors ? result.Errors[0] :
+                _workflow.LiveArtworkPending > 0 ? $"Steam accepted {_workflow.LiveArtworkAccepted}. {_workflow.LiveArtworkPending} pending. Check Logs." :
+                _workflow.LiveArtworkAccepted > 0 ? $"Steam accepted {_workflow.LiveArtworkAccepted} artwork updates." :
+                "No matching managed artwork for this game in the active profile. Check selection and sync first.";
+        });
+    }
+
     private Task PerformSync(bool force) => RunAsync("Syncing...",
         ct => SyncAsync(_settings.Current, force, ct));
 
@@ -303,6 +319,8 @@ public partial class GameListViewModel : ViewModelBase
         {
             StatusMessage = result.HasErrors ? result.Errors[0] :
                 $"Steam open. {_workflow.GridWrites} artwork files updated. " +
+                (_workflow.LiveArtworkAccepted > 0 ? $"Steam accepted {_workflow.LiveArtworkAccepted} live updates. " : "Steam may cache images. ") +
+                (_workflow.LiveArtworkPending > 0 ? $"{_workflow.LiveArtworkPending} pending repaint. " : "") +
                 (settings.AutoSyncEnabled ? "Shortcuts pending until exit." : "Sync again after exit.");
             return;
         }

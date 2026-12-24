@@ -14,6 +14,9 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
     private readonly SteamOwnership? _ownership = ownership ??
         (handler == null && process == null ? new SteamOwnership() : null);
 
+    public int LiveArtworkPending { get; private set; }
+    public int LiveArtworkAccepted { get; private set; }
+
     public bool IsSteamRunning(AppSettings settings)
     {
         if (process != null) return process.IsRunning();
@@ -187,7 +190,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
     }
 
     public async Task<SyncResult> SyncAsync(AppSettings settings, bool force, CancellationToken ct,
-        IProgress<string>? progress = null, IReadOnlyCollection<string>? completedSources = null)
+        IProgress<string>? progress = null, IReadOnlyCollection<string>? completedSources = null, int? replayGameId = null)
     {
         if (settings.SelectedProfiles is not { Count: > 0 } profiles)
             throw new InvalidOperationException("Choose Steam profiles in Settings and save before syncing.");
@@ -197,10 +200,16 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         if (!profiles.Any(id => SteamPathResolver.GetShortcutsVdfPath(id, root) != null))
             throw new InvalidOperationException("Selected Steam profiles are unavailable. Check Settings.");
 
-        CacheWrites = GridWrites = VariantsGenerated = 0;
+        CacheWrites = GridWrites = VariantsGenerated = LiveArtworkAccepted = LiveArtworkPending = 0;
         var candidates = Load().Where(g => Enabled(g, settings)).ToList();
         var selected = candidates.Where(g => g.IsSelected &&
             (g.IsInstalled || settings.IncludeUninstalledGames && g.IsOwned)).ToList();
+        if (replayGameId.HasValue)
+        {
+            if (force || Environment.GetEnvironmentVariable("STEAMSYNC_LIVE_ARTWORK") != "1")
+                throw new InvalidOperationException("Enable live artwork in Settings first.");
+            selected.RemoveAll(g => g.Id != replayGameId.Value);
+        }
         SyncResult? live = null;
         if (!force && IsSteamRunning(settings))
         {
@@ -225,9 +234,16 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             live.Messages.Add("Steam running. Checked existing artwork only. Shortcut changes require Steam to exit.");
         }
         using var media = CreateMediaService(settings);
+        using var refresh = live != null && process == null && handler == null &&
+            Environment.GetEnvironmentVariable("STEAMSYNC_LIVE_ARTWORK") == "1"
+            ? new SteamArtworkRefresh(logger) : null;
+        if (replayGameId.HasValue && refresh == null)
+            throw new InvalidOperationException("Start Steam before retrying live artwork.");
+        media.ReplayOnly = replayGameId.HasValue;
+        media.LiveRefresh = refresh;
         progress?.Report("Checking saved matches and VR status…");
         MediaRowsSaved = 0;
-        await EnrichAndSaveAsync(media, selected, ct);
+        if (!media.ReplayOnly) await EnrichAndSaveAsync(media, selected, ct);
 
         if (live != null && _ownership?.Enabled == true && selected.Any(g => g.OfficialSteamAppId is > 0))
         {
@@ -277,6 +293,9 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             }
             CacheWrites = media.CacheWrites;
             GridWrites = media.GridWrites;
+            LiveArtworkAccepted = refresh?.Accepted ?? 0;
+            LiveArtworkPending = refresh?.Pending ?? 0;
+            if (media.ReplayOnly) return;
             VariantsGenerated = media.VariantsGenerated;
             foreach (var game in selected)
             {

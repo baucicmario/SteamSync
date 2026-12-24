@@ -12,6 +12,8 @@ namespace SteamSync.Core.Artwork;
 
 public sealed partial class MediaService
 {
+    internal bool ReplayOnly { get; set; }
+    internal Steam.SteamArtworkRefresh? LiveRefresh { get; set; }
     private const long MaxPixels = 16_000_000;
     private sealed record Asset(string Suffix, string Endpoint, string Query, string? SteamFallback);
     private static readonly Asset[] Assets =
@@ -114,6 +116,16 @@ public sealed partial class MediaService
                     {
                         try
                         {
+                            if (LiveRefresh != null && grid.RecordedPath(stem) is { Length: > 0 } saved &&
+                                index.Written.TryGetValue(saved, out var output) && output.Variant == variant &&
+                                (ReplayOnly || output.LivePending))
+                            {
+                                var pending = await LiveRefresh.TryRefreshAsync(saved, group.Key, asset.Suffix,
+                                    null, output.Hash, token);
+                                index.Remember(saved, variant, output.Hash, pending);
+                                continue;
+                            }
+                            if (ReplayOnly) continue;
                             var path = grid.GetTarget(stem, variant, index, legacy);
                             if (path == null) continue;
                             targets.Add((path, grid.Contains(stem) ? index.Written[path].Hash : null));
@@ -162,7 +174,10 @@ public sealed partial class MediaService
                                 ArtworkIndex.Write(target.Path, rendered, target.Hash);
                                 Interlocked.Increment(ref _gridWrites);
                             }
-                            index.Remember(target.Path, variant, hash);
+                            bool repaint = hash != target.Hash && LiveRefresh != null;
+                            index.Remember(target.Path, variant, hash, repaint);
+                            if (repaint && !await LiveRefresh!.TryRefreshAsync(target.Path, group.Key, asset.Suffix, rendered, hash, token))
+                                index.Remember(target.Path, variant, hash);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                         {
