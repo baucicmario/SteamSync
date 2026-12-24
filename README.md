@@ -201,8 +201,33 @@ SteamSync/
 1. Build from source below (note: the git-ignored `publish/` folder and `SteamSync-v1.0.0-win-x64.zip` are stale pre-refactor builds from `2026-08-20`), or launch a fresh compatible build of `SteamSync.UI.exe`.
 2. Open **Settings**, choose the Steam profiles to update, enable sources, configure custom folders and optionally enter a SteamGridDB API key. Save your changes.
 3. In **Games**, enable **Show owned but uninstalled games** if desired, then choose **Detect Games**. Review the saved selections and any match warning icons. Use **Fix Match** to compare editions and preview covers. Use **Edit Game** to change titles, launch commands, VR and numeric IDs.
-4. Exit Steam and choose **Sync to Steam**. **Force Sync** can forcibly close Steam and attempts to relaunch a previously running client. Save games first. Run detection again after launcher changes.
+4. Exit Steam and choose **Sync to Steam**. **Force Sync** can forcibly close Steam and attempts to relaunch a previously running client. Save games first. With automatic sync off, run detection again after launcher changes.
 5. Use **Full rescan** to reread local files while retaining preferences. **Clear Database** discards your saved library, including manual choices. Neither command removes Steam shortcuts.
+
+### Automatic sync and Steam ownership
+
+In **Settings**, enable **Check for game changes while SteamSync is open**. The checkbox saves immediately. Save profile, source and interval edits with **Save Settings**. SteamSync checks after about ten seconds, then every 15 minutes by default (2 to 1,440 minutes). It checks enabled launcher inventories and custom folders together, so bursts of manifest edits produce one scan per interval. Leave the app open. Games shows the current operation and the last successful sync in this session. Cancel stops the current operation. Disable the setting to stop future checks.
+
+Review your sources and profiles first. Newly discovered games follow your existing selection and launcher priority rules. Uncheck a game to keep it excluded. Deleting its row allows discovery to add it again. Installation progress depends on [launcher evidence](docs/01-BIG-PICTURE.md#launcher-capabilities--install-lifecycle-limits). The striped band means installing. Short downloads may finish between checks.
+
+Discovery continues while Steam is open. Normal and automatic sync can update artwork files for existing visible shortcuts with verified SteamSync ownership. Custom images stay protected. Steam may keep displaying cached images until restart. Shortcut changes wait until Steam exits. With automatic sync enabled, SteamSync checks for exit about every ten seconds after a deferred sync, then rescans. Otherwise run Sync again after exit. Steam can [overwrite external shortcut edits](https://github.com/tirish/steam-shortcut-editor) while running. See experimental artwork refresh below. Only **Force Sync** can stop and restart Steam.
+
+To skip games already owned on Steam, [configure a Steam Web API key](docs/Ownership.md) using the `STEAMSYNC_STEAM_WEB_API_KEY` environment variable. SteamSync checks each selected profile independently and hides verified managed shortcuts for native games. Without accessible ownership evidence it keeps games eligible.
+
+### Experimental artwork refresh
+
+This optional [Griddle-style integration](https://dahui.github.io/griddle/internals/how-live-apply-works/) uses Steam's Chromium debugger and an undocumented artwork function. It is off by default. Steam's debugger can let other local programs control its UI. Use it only on a trusted machine. SteamSync never restarts Steam for this feature.
+
+1. Turn on **Live artwork** in **Games** or **Settings**. Both switches save immediately. This saves the optional `LiveArtworkEnabled` preference and creates an empty `.cef-enable-remote-debugging` marker in the Steam installation directory if absent. Existing markers remain unchanged.
+2. Fully exit and reopen Steam once after creating the marker. In SteamSync, select the active Steam profile and save the profile selection.
+3. Sync a changed poster, banner, hero or logo for an existing managed shortcut. SteamSync writes the protected file first and requests a repaint for newly written images up to 8 MiB. The Games status reports requests accepted by Steam. Acceptance does not prove a visible repaint.
+4. Turn **Live artwork** off to stop SteamSync using the debugger. SteamSync removes only an empty marker matching its saved file identity (`OwnedDebuggerMarkerId`). Existing markers, including those from older versions, are left in place. Fully exit Steam to close an active debugger. If an untracked marker remains, remove it manually while Steam is closed only if no other tool needs it. The earlier process flag `STEAMSYNC_LIVE_ARTWORK=1` applies only until you explicitly set the preference.
+
+If the debugger is unavailable, the profile differs, or the client rejects an update, the saved files remain available for the next launch. Failed repaint requests retry on the next live sync. For an image that was already stale before updating SteamSync, use **?** next to **Fix Match** in Games. This resends matching, unmodified SteamSync artwork for one game without downloading or rewriting it. Icons and shortcut changes retain their existing handling. Steam client updates may break this experiment. Live client behavior remains unverified.
+
+### Artwork setup
+
+On first launch without an artwork key, open [SteamGridDB preferences](https://www.steamgriddb.com/profile/preferences/api) from the setup window, sign in or register for free, generate a key, paste it and choose **Validate and save**. A temporary service failure allows retry. Skip or close to dismiss setup. You can enter or replace the artwork key later in **Settings** under **API Integration**. This key is separate from the Steam Web API key.
 
 ### Building from Source
 
@@ -237,7 +262,7 @@ Choose **Show me** in the reminder or click the **Needs match review** column to
 SteamSync stores user configuration and local state in `%AppData%\SteamSync`:
 
 - **Settings File:** `%AppData%\SteamSync\settings.json`
-  - Stores selected Steam profile IDs (`SelectedProfiles`), `IncludeUninstalledGames`, SteamGridDB API key, enabled launcher flags, and custom scan directories. Saved atomically with a `.bak` backup via `SettingsStore`. Keep both files private because they contain the key in plaintext.
+  - Stores selected Steam profile IDs (`SelectedProfiles`), `IncludeUninstalledGames`, SteamGridDB API key, enabled launcher flags, custom scan directories, `AutoSyncEnabled` (default off), `AutoSyncMinutes` and `SteamGridDbSetupDismissed`. Saved atomically with a `.bak` backup via `SettingsStore`. Keep both files private because they contain the key in plaintext.
 - **Local Database:** `%AppData%\SteamSync\steamsync.db`
   - SQLite database (`PRAGMA user_version = 2`) storing product identities, display edits, provider IDs, manual overrides, selections, AppIDs, and sync timestamps.
 - **Detection Cache:** `%AppData%\SteamSync\Cache\Detection\discovery-v1.json`

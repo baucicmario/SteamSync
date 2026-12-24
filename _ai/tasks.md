@@ -5,6 +5,10 @@
 
 **Contract for Stages 1–5:** [workflows/bug-fix.md](workflows/bug-fix.md). Do not start any stage without explicit owner approval.
 
+## Live artwork follow-up (COMPLETE)
+
+- Absolute Drift on GOG exposed stale source reservations in live artwork lookup. [AutomationTests](../tests/SteamSync.Core.Tests/AutomationTests.cs) verifies the surviving ID receives installed art and two present IDs remain protected.
+
 ## Stage 1 — Data Integrity & Ownership (`COMPLETE` | High)
 - **Scope:** Approved 1A/1B, Core Steam, Data, `LibraryWorkflow.cs`, isolated tests and ICM.
 - **Gate:** Release build and isolated suite passed. See [status](status.md) for limitations.

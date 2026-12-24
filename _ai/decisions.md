@@ -45,6 +45,12 @@
 ### DEC-011 — Managed shortcut removal on Sync
 - **2026-12-24 · Owner approved.** Supersedes the earlier omit-never-deletes rule: on Sync, delete uniquely-owned SteamSync-managed shortcuts (`SteamSync` tag + unique `.steamsync.json` `Source`) from `shortcuts.vdf` when unchecked or removed from the library, and clear their `.steamsync.json` record so re-checking re-adds cleanly. Never delete user-created shortcuts, unrecorded/ambiguous orphans, or shortcuts whose launcher or Custom scan directory is disabled in Settings (`Entry.Scope`). Keep reversible hiding for checked uninstalled games when `IncludeUninstalledGames` is `false`.
 
+### DEC-012 - Profile ownership and unattended sync
+
+- CONFIRMED #18 uses [Valve ownership](../docs/Ownership.md) plus a matching AppID and source title. Preserve global selections and hide only proven managed shortcuts. The Steam Web API key comes from the process environment.
+- CONFIRMED #17 uses opt-in periodic discovery, normal sync and completed-source removal guards. While Steam runs, update verified existing artwork files only. Recheck for exit after deferral. No automatic Steam termination. Owner requested an optional [Griddle-style refresh](../README.md#experimental-artwork-refresh) with normal file fallback. Games and Settings share a live artwork switch. Owner approved tracking the created marker by Windows file identity and removing it only on explicit switch-off if still empty, with no other links. Keep the process flag as a default for unset preferences. Save the automatic sync switch immediately. #19 uses the existing key store and optional dismissal flag. Owner approved these additive settings.
+- CONFIRMED #16 uses source-specific variant keys and faster lossless compression under existing concurrency limits. See [measurements](../docs/PERFORMANCE.md).
+
 ## OBSERVED — Existing Product Architecture Choices
 
 - **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.

@@ -41,6 +41,14 @@ flowchart LR
 2. `GameListViewModel.LoadAsync` loads saved rows from SQLite on a worker thread (no Steam grid probes or directory creation) and filters uninstalled entries according to `IncludeUninstalledGames`.
 3. `SettingsViewModel.RefreshProfilesAsync` discovers numeric `userdata/<id>` profiles when opening Settings.
 
+4. If the key is blank and setup has not been dismissed, the main window offers SteamGridDB validation. Authentication errors allow correction. Connectivity failures allow retry. Only a successful validation saves the entered key through the existing settings store.
+
+### Automatic reconciliation
+
+After startup setup, on automatic sync toggle and on each settings save, `GameListViewModel.ConfigureAutomation` replaces its cancellable delay loop. The UI dispatcher serializes entry into the same operation gate used by manual commands. Checks defer during edits and busy operations. Discovery uses the existing metadata cache and complete-inventory rules. No event queue or per-file watcher is needed. The next interval starts when work ends. Shutdown cancels the loop and the active operation and drains pending selections.
+
+Each check reloads detached rows, updates the list and uses normal sync for selected profiles. While Steam runs, the workflow reads the shortcut file and committed ownership journal without modifying either. Only unambiguous managed entries with matching source IDs can receive artwork. After a deferred sync the scheduler polls Steam state every ten seconds until exit or the next scan. The running client may cache artwork. With [experimental refresh](../README.md#experimental-artwork-refresh) enabled, the workflow creates a per-sync SteamArtworkRefresh session. Only changed writes to the active profile are submitted, serially, through a fixed local Steam debugger target. A failed connection pauses the current pass. Pending images are recorded in the artwork index and retried on the next live sync after fingerprint verification. An individual image rejection does not block other slots. No shortcut commands go through the debugger. Automatic removal requires a completed source scope. The profile writer checks Steam again during commit. The client can still start after the check. Disk completion does not guarantee a live refresh. See [settings and limitations](../README.md#automatic-sync-and-steam-ownership).
+
 ### 2. Detection & Enrichment
 1. `LibraryWorkflow.DiscoverAsync` configures enabled detectors and `DiscoveryCache` (bypassed on **Full rescan**).
 2. Each detector returns games plus `DetectorStatus` warnings and reconciliation eligibility (`CanReconcile`, or per-root `CompletedRoots`/`IncompleteRoots` for `CustomFolderScanner`).
@@ -51,6 +59,7 @@ flowchart LR
 ### 3. Synchronization & Force Sync
 1. Sync requires an explicit non-empty `SelectedProfiles` list in Settings.
 2. `LibraryWorkflow.SyncAsync` enriches eligible games, then runs `SteamInjectorService` across only the selected profiles.
+   With [Steam ownership](Ownership.md) configured, enrichment also resolves Store IDs for manual VR matches. The injector fetches profile-specific ownership before taking profile locks. Native matches stay out of that profile's artwork map and count as satisfied for mixed-profile synchronization.
 3. For each profile, `ShortcutProfile.Sync`:
    - Acquires a named mutex for that profile path.
    - Recovers any `.steamsync.pending` journal left by an interrupted sync.
@@ -123,7 +132,7 @@ A click requests installation. Only **Detect Games** reads launcher evidence, an
 ## Artwork Processing & Caching
 
 - **Shared originals:** Stored under `%AppData%\SteamSync\Cache\Media\sgdb-{id}{suffix}.png` and downloaded at most once across all profiles and duplicate-match shortcuts.
-- **Derived variants:** Grayscale uninstalled and striped-bottom installing variants are generated locally with `ImageSharp` (max 2 concurrent image jobs, max 16M pixels, single frame) and cached beside originals.
+- **Derived variants:** Grayscale uninstalled and striped-bottom installing variants are generated locally with `ImageSharp` (max 2 concurrent image jobs, max 16M pixels, single frame) and cached beside originals. Variant keys include a transformation version and the original fingerprint. Fast lossless PNG compression trades disk space for [lower encoding time](PERFORMANCE.md).
 - **Ownership index (`media-index.json`):** Stores SHA-256 hashes of every file written by SteamSync to each profile's `grid/` directory. SteamSync updates a file **only** when its current hash matches the recorded hash. Corrupt indexes are quarantined as `.invalid` and existing grid files are conservatively preserved.
 - **Negative caching & retries:** Missing assets are deferred for 24 hours; transient failures for 5 minutes. `MediaHttpClient` pools connections with per-provider concurrency (`SteamGridDB: 3`, `Store: 2`, `CDN: 4`), respects `Retry-After` (capped, non-blocking above 5 s), retries transient `429`/`502`/`503`/`504` once, and does not retry `401`/`403` or cancellation.
 
