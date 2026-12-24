@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 using SteamSync.Core.Artwork;
 using SteamSync.Core.Logging;
 using SteamSync.Core.Models;
@@ -908,6 +909,114 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         Assert.Contains(vm.Candidates, c => c.Id == 77);
         Assert.True(game.NeedsMatchReview);
         Assert.Null(game.ManualMatchId);
+    }
+
+    [Fact]
+    public void InvalidSourceFingerprintCannotBecomePartOfACachePath()
+    {
+        string manifest = Path.Combine(_root, "media-index.json");
+        File.WriteAllText(manifest, JsonSerializer.Serialize(new
+        {
+            Originals = new Dictionary<string, string> { ["poster.png"] = "../".PadRight(64, '1') }
+        }));
+        Assert.Throws<InvalidDataException>(() => ArtworkIndex.Load(manifest));
+    }
+
+    [Fact]
+    public async Task RepairedSourceInvalidatesOnlyItsOwnDerivedArtworkAcrossProfiles()
+    {
+        var game = Game();
+        game.SteamGridDbId = 42;
+        game.IsInstalled = false;
+        string first = Path.Combine(_root, "first");
+        string second = Path.Combine(_root, "second");
+        using var provider = ArtworkProvider(Poster());
+        using var service = Service(provider);
+        await service.SyncArtworkAsync([game], [first]);
+        File.WriteAllText(Path.Combine(_root, "cache", "sgdb-v2-42p.png"), "broken");
+        using var changed = new Image<Rgba32>(24, 24, new Rgba32(12, 42, 255, 150));
+        using var stream = new MemoryStream();
+        changed.SaveAsPng(stream);
+        using var replacement = ArtworkProvider(stream.ToArray());
+        using var repair = Service(replacement);
+        game.IsInstalled = true;
+        await repair.SyncArtworkAsync([game], [second]);
+        Assert.Equal(1, repair.Downloads);
+        game.IsInstalled = false;
+        await repair.SyncArtworkAsync([game], [first]);
+        Assert.Equal(1, repair.VariantsGenerated);
+        Assert.Equal(6, repair.GridWrites);
+        changed.Mutate(x => x.Grayscale());
+        string poster = Path.Combine(first, "1001p.png");
+        using var gray = Image.Load<Rgba32>(poster);
+        Assert.Equal(changed[0, 0], gray[0, 0]);
+        game.IsInstalling = true;
+        await repair.SyncArtworkAsync([game], [first]);
+        using var stripes = Image.Load<Rgba32>(poster);
+        Assert.Equal(changed[0, 0], stripes[0, 0]);
+        Assert.Equal(new Rgba32(25, 92, 161), stripes[0, 23]);
+        Assert.Equal(new Rgba32(42, 166, 255), stripes[1, 23]);
+    }
+
+    [Fact]
+    public async Task ArtworkPosterBenchmark()
+    {
+        int count = Environment.GetEnvironmentVariable("STEAMSYNC_POSTER_BENCH") == "100" ? 100 : 2;
+        using var sample = new Image<Rgba32>(600, 900);
+        var noise = new Random(42);
+        sample.ProcessPixelRows(rows =>
+        {
+            for (int y = 0; y < rows.Height; y++)
+            {
+                var row = rows.GetRowSpan(y);
+                for (int x = 0; x < row.Length; x++)
+                    row[x] = new((byte)(x / 3 + noise.Next(25)), (byte)(y / 5 + noise.Next(32)), (byte)(x * y / 2200));
+            }
+        });
+        using var stream = new MemoryStream();
+        sample.SaveAsPng(stream);
+        byte[] png = stream.ToArray();
+        if (count == 100)
+        {
+            var watch = new System.Diagnostics.Stopwatch();
+            Time("identify", () => Image.Identify(png));
+            Time("decode", () => Image.Load<Rgba32>(png).Dispose());
+            Time("grayscale", () => sample.Mutate(x => x.Grayscale()));
+            Time("default encode", () => sample.SaveAsPng(Stream.Null));
+            void Time(string name, Action action)
+            {
+                watch.Restart();
+                for (int i = 0; i < 10; i++) action();
+                output.WriteLine($"{name} x10 {watch.ElapsedMilliseconds} ms");
+            }
+        }
+
+        string grid = Directory.CreateDirectory(Path.Combine(_root, "grid")).FullName;
+        var games = Enumerable.Range(1, count).Select(i =>
+        {
+            var game = Game((uint)i);
+            game.SteamGridDbId = i;
+            foreach (string suffix in new[] { "", "_hero", "_icon", "_logo" })
+                File.WriteAllText(Path.Combine(grid, i + suffix + ".png"), "custom");
+            return game;
+        }).ToArray();
+        using var provider = ArtworkProvider(png);
+        foreach (var phase in new[] { "color", "gray", "striped", "cached gray", "unchanged" })
+        {
+            foreach (var game in games)
+            {
+                game.IsInstalled = phase == "color";
+                game.IsInstalling = phase == "striped";
+            }
+            using var service = Service(provider);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            await service.SyncArtworkAsync(games, [grid]);
+            output.WriteLine($"{phase} {timer.ElapsedMilliseconds} ms, {service.Statistics}");
+            Assert.Equal(0, service.Failures);
+            Assert.Equal(phase == "color" ? count : 0, service.Downloads);
+            Assert.Equal(phase is "gray" or "striped" ? count : 0, service.VariantsGenerated);
+            Assert.Equal(phase == "unchanged" ? 0 : count, service.GridWrites);
+        }
     }
 
     private static byte[] Poster()

@@ -217,7 +217,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             foreach (var (map, grids) in batches)
             {
                 var games = selected.Where(g => map.ContainsKey(g.SteamAppId)).ToList();
-                try { await media.SyncArtworkAsync(games, grids, token, map); }
+                try { await media.SyncArtworkAsync(games, grids, token, map, progress); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     result.Errors.Add($"Artwork cache unavailable: {ex.Message}");

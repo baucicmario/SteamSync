@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
 using SteamSync.Core.Models;
@@ -37,7 +38,8 @@ public sealed partial class MediaService
     }
 
     public async Task SyncArtworkAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> gridDirectories,
-        CancellationToken ct = default, IReadOnlyDictionary<uint, uint>? profileIds = null)
+        CancellationToken ct = default, IReadOnlyDictionary<uint, uint>? profileIds = null,
+        IProgress<string>? progress = null)
     {
         ct.ThrowIfCancellationRequested();
         if (games.Count == 0) return;
@@ -75,6 +77,9 @@ public sealed partial class MediaService
         // Separate source products may intentionally share a provider match. Serialize only that asset.
         var gates = new ConcurrentDictionary<string, SemaphoreSlim>();
         int oldWrites = CacheWrites;
+        int completed = 0;
+        long nextUpdate = Environment.TickCount64 + 250;
+        var progressLock = new object();
         try
         {
             await Parallel.ForEachAsync(games.GroupBy(game => profileIds?.GetValueOrDefault(game.SteamAppId) ?? game.SteamAppId), Batch(ct), async (group, token) =>
@@ -100,7 +105,7 @@ public sealed partial class MediaService
 
                     string key = GridKey(id.Value, asset);
                     string preferred = PreferredKey(game, asset, key, index);
-                    string variant = VariantKey(preferred, game, asset);
+                    string variant = VariantKey(preferred, game, asset, index);
                     // Legacy cache bytes have no provenance. Keep existing automatic output
                     // in place, but never trust those bytes for manual matches or previews.
                     string? legacy = game.ManualMatchId == null ? VariantKey($"sgdb-{id}{asset.Suffix}", game, asset) : null;
@@ -124,9 +129,17 @@ public sealed partial class MediaService
                     var gate = gates.GetOrAdd(key, _ => new SemaphoreSlim(1));
                     await gate.WaitAsync(token);
                     byte[]? rendered;
+                    string hash;
                     try
                     {
                         (rendered, variant) = await GetVariantAsync(game, asset, id.Value, key, index, token);
+                        if (rendered == null)
+                        {
+                            complete = false;
+                            continue;
+                        }
+                        // The cache read already verified these exact bytes, or SaveCache hashed them.
+                        hash = index.Originals[CachePath(variant)];
                     }
                     catch (Exception ex) when (IsProviderFailure(ex, token) ||
                         ex is UnauthorizedAccessException or ImageFormatException or NotSupportedException)
@@ -139,13 +152,6 @@ public sealed partial class MediaService
                     }
                     finally { gate.Release(); }
 
-                    if (rendered == null)
-                    {
-                        complete = false;
-                        continue;
-                    }
-
-                    string hash = Convert.ToHexString(SHA256.HashData(rendered));
                     foreach (var target in targets)
                     {
                         token.ThrowIfCancellationRequested();
@@ -166,6 +172,18 @@ public sealed partial class MediaService
                     }
                 }
                 game.ArtworkCached = complete;
+                if (progress != null)
+                {
+                    lock (progressLock)
+                    {
+                        completed++;
+                        if (Environment.TickCount64 >= nextUpdate || completed == games.Count)
+                        {
+                            progress.Report($"Artwork checked for {completed} of {games.Count} games");
+                            nextUpdate = Environment.TickCount64 + 250;
+                        }
+                    }
+                }
             });
         }
         finally
@@ -179,12 +197,15 @@ public sealed partial class MediaService
         }
     }
 
-    private static string VariantKey(string key, DetectedGame game, Asset asset)
+    private string VariantKey(string key, DetectedGame game, Asset asset, ArtworkIndex? index = null)
     {
         if (game.IsInstalled && !game.IsInstalling) return key;
         string badge = asset.Suffix == "p" && game.Platform is
             "GOG" or "EA" or "Epic" or "BattleNet" or "Rockstar" or "Ubisoft" or "Xbox" ? "-" + game.Platform : "";
-        return key + (game.IsInstalling ? "-installing" : "-uninstalled") + badge;
+        // A repaired original can have new pixels under the same provider ID.
+        // Version the transformation independently of the provider lookup.
+        var source = index == null ? "" : "-v1-" + index.Originals.GetValueOrDefault(CachePath(key));
+        return key + source + (game.IsInstalling ? "-installing" : "-uninstalled") + badge;
     }
 
     internal static void RetryManualArtwork(string cacheRoot, int id)
@@ -217,14 +238,15 @@ public sealed partial class MediaService
     {
         string key = PreferredKey(game, asset, gridKey, index);
         string miss = MissKey(game, gridKey);
-        string variant = VariantKey(key, game, asset);
+        string variant = VariantKey(key, game, asset, index);
         if (ReadCached(CachePath(variant), index) is { } ready) return (ready, variant);
         var original = key == variant ? null : ReadCached(CachePath(key), index);
         bool downloaded = original == null;
+        ImageInfo? candidateInfo = null;
         if (original == null)
         {
             if (!_http.CanSearch || index.MissingUntil.GetValueOrDefault(miss) > DateTime.UtcNow) return (null, variant);
-            (original, key) = await GetOriginalAsync(game, asset, id, gridKey, ct);
+            (original, key, candidateInfo) = await GetOriginalAsync(game, asset, id, gridKey, ct);
             miss = MissKey(game, gridKey); // Lazy Store resolution can change the fallback identity.
             if (original == null)
             {
@@ -232,15 +254,13 @@ public sealed partial class MediaService
                     ? game.RetryAfterUtc.Value : DateTime.UtcNow.AddDays(1));
                 return (null, variant);
             }
-            variant = VariantKey(key, game, asset);
         }
 
         string source = CachePath(key);
-        string output = CachePath(variant);
         await _imageSlots.WaitAsync(ct);
         try
         {
-            var info = Image.Identify(original);
+            var info = candidateInfo ?? Image.Identify(original);
             if ((long)info.Width * info.Height > MaxPixels)
                 throw new InvalidDataException("Artwork exceeds the supported pixel limit.");
             using var image = Image.Load<Rgba32>(new SixLabors.ImageSharp.Formats.DecoderOptions { MaxFrames = 1 }, original);
@@ -250,7 +270,9 @@ public sealed partial class MediaService
                     ? original : Encode(image);
                 SaveCache(source, png, index);
                 index.ClearMissing(miss);
-                if (source == output) return (png, variant);
+                variant = VariantKey(key, game, asset, index);
+                if (key == variant) return (png, variant);
+                if (ReadCached(CachePath(variant), index) is { } cached) return (cached, variant);
             }
 
             image.Mutate(x => x.Grayscale());
@@ -259,7 +281,8 @@ public sealed partial class MediaService
             if (game.IsInstalling) DrawInstallingIndicator(image);
             ct.ThrowIfCancellationRequested();
             var bytes = Encode(image);
-            SaveCache(output, bytes, index);
+            ct.ThrowIfCancellationRequested();
+            SaveCache(CachePath(variant), bytes, index);
             Interlocked.Increment(ref _variantsGenerated);
             return (bytes, variant);
         }
@@ -288,7 +311,8 @@ public sealed partial class MediaService
     private static byte[] Encode(Image<Rgba32> image)
     {
         using var output = new MemoryStream();
-        image.SaveAsPng(output);
+        // Preserve the full RGBA image. Spend less CPU searching for smaller lossless blocks.
+        image.SaveAsPng(output, new PngEncoder { CompressionLevel = PngCompressionLevel.BestSpeed });
         return output.ToArray();
     }
 
@@ -331,7 +355,7 @@ public sealed partial class MediaService
             .ToList();
     }
 
-    private async Task<(byte[]? Bytes, string Key)> GetOriginalAsync(DetectedGame game, Asset asset, int id,
+    private async Task<(byte[]? Bytes, string Key, ImageInfo? Info)> GetOriginalAsync(DetectedGame game, Asset asset, int id,
         string gridKey, CancellationToken ct)
     {
         var candidates = await ImageCandidatesAsync(asset, id, ct);
@@ -341,7 +365,7 @@ public sealed partial class MediaService
             {
                 var bytes = await _http.DownloadAsync(candidate.Url, ct);
                 var info = Image.Identify(bytes);
-                if ((long)info.Width * info.Height <= MaxPixels) return (bytes, gridKey);
+                if ((long)info.Width * info.Height <= MaxPixels) return (bytes, gridKey, info);
             }
             catch (Exception ex) when (ex is ImageFormatException or NotSupportedException or InvalidDataException
                 or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
@@ -353,7 +377,7 @@ public sealed partial class MediaService
         // A manual correction invalidates any automatic cross-provider fallback for this asset.
         if (asset.SteamFallback != null && game.ManualMatchId == null && !game.StoreChecked && game.OfficialSteamAppId is null or 0)
         {
-            if (game.RetryAfterUtc > DateTime.UtcNow) return (null, gridKey);
+            if (game.RetryAfterUtc > DateTime.UtcNow) return (null, gridKey, null);
             try { await ResolveStoreAsync(game, ct); }
             catch (Exception ex) when (IsProviderFailure(ex, ct))
             {
@@ -363,12 +387,12 @@ public sealed partial class MediaService
         }
         var steamKey = SteamKey(game, asset, gridKey);
         if (steamKey == null && candidates.Count != 0) throw new InvalidDataException("No usable artwork candidate.");
-        if (steamKey == null) return (null, gridKey);
+        if (steamKey == null) return (null, gridKey, null);
         try
         {
             return (await _http.DownloadAsync(
-                $"https://cdn.akamai.steamstatic.com/steam/apps/{game.OfficialSteamAppId}/{asset.SteamFallback}", ct), steamKey);
+                $"https://cdn.akamai.steamstatic.com/steam/apps/{game.OfficialSteamAppId}/{asset.SteamFallback}", ct), steamKey, null);
         }
-        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return (null, gridKey); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return (null, gridKey, null); }
     }
 }

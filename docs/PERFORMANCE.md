@@ -1,5 +1,46 @@
 # Incremental workflow measurements
 
+## Issue #16 — poster lifecycle
+
+[ArtworkPosterBenchmark](../tests/SteamSync.Core.Tests/MediaServiceTests.cs) uses 100 distinct provider IDs, one temporary profile and one deterministic, noisy 600×900 PNG per title. Four other slots contain user art. Each phase opens a fresh service over the same files. The fake HTTP provider adds no latency. The cold pass transferred 107,558,400 bytes in 100 downloads and issued 100 Grid requests in both builds. Subsequent phases made zero requests.
+
+| Phase | Before (ms) | After (ms) | Variants generated | Grid writes |
+|---|---:|---:|---:|---:|
+| Download installed posters | 1,220 | 1,126 | 0 | 100 |
+| Generate grayscale | 10,989 | 3,107 | 100 | 100 |
+| Generate striped | 9,025 | 2,146 | 100 | 100 |
+| Restore cached grayscale | 453 | 505 | 0 | 100 |
+| Unchanged | 9 | 7 | 0 | 0 |
+
+These are individual Release samples on the same Windows machine. Combined generation time fell 74%. Restoring cached grayscale took 52 ms longer. Disk contention matters, with a separate run during other tests taking 6,317 ms for that restore. Live network latency, client repaint and interactive UI frame times remain unmeasured.
+
+Ten sequential baseline operations took 46 ms for identification, 302 ms for decoding, 61 ms for grayscale and 1,981 ms for default PNG encoding. That pointed to lossless compression as the largest local cost. The encoder now uses ImageSharp's fastest compression level, which can increase file sizes. The pipeline also reuses candidate metadata and verified cache hashes. Pixel tests cover alpha, grayscale and stripe colors. Existing limits remain six game workers, two image jobs, two Store requests, three Grid requests and four CDN requests. A delayed fake provider reached 2/3/4 concurrent requests in the respective pools. Progress reports are spaced at least 250 ms apart except at completion.
+
+Derived cache names include the original's SHA-256 and a transformation version alongside state and any launcher badge. Repairing an original under the same ID invalidates older derived output. Upgrading can regenerate older variants once. Unreferenced PNGs remain in the cache. Existing grid fingerprints still gate replacements.
+
+To reproduce after building Release, run the following in PowerShell.
+
+```powershell
+$previous = $env:STEAMSYNC_POSTER_BENCH
+try {
+    $env:STEAMSYNC_POSTER_BENCH = '100'
+    dotnet test tests/SteamSync.Core.Tests/SteamSync.Core.Tests.csproj -c Release --no-build --filter FullyQualifiedName~ArtworkPosterBenchmark --logger 'console;verbosity=detailed'
+} finally {
+    $env:STEAMSYNC_POSTER_BENCH = $previous
+}
+```
+
+## Integrated check after issues #16 to #19
+
+The 1,000-game Release fixture passed with one and two profiles. Times include discovery, enrichment, shortcut synchronization and artwork. The fixture uses tiny images and synthetic HTTP responses, so it primarily exercises file operations and incremental work.
+
+| Profiles | Cold (ms) | Unchanged (ms) | Add one game (ms) |
+|---|---:|---:|---:|
+| 1 | 15,840 | 187 | 356 |
+| 2 | 27,089 | 145 | 315 |
+
+Both cold passes downloaded 5,000 assets. The two-profile run wrote 10,000 grid files. Both unchanged passes made zero provider requests, generated zero variants and wrote no cache, grid, shortcut or media rows. Adding one game downloaded five assets across either profile count. Cold time was higher than the historical sample below. There was no paired pre-change run of this tiny-image fixture in the current environment, so no end-to-end speedup is claimed.
+
 ## Reproduce the current run
 
 Use the repository root in Windows PowerShell with the .NET 10 SDK. Build first. The isolated test uses temporary Steam profiles, databases and caches. It supplies a fake Steam process, an in-memory logger and a synthetic detector and HTTP handler. No account, key or installed game is required.
