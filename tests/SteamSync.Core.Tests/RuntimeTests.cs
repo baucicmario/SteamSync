@@ -1,12 +1,32 @@
 using Avalonia;
+using Avalonia.Controls;
+using Avalonia.LogicalTree;
+using SteamSync.Core.Artwork;
 using SteamSync.Core.Logging;
+using SteamSync.Core.Models;
 using SteamSync.UI;
+using SteamSync.UI.ViewModels;
 using SteamSync.UI.Views;
 
 namespace SteamSync.Core.Tests;
 
 public sealed class RuntimeTests
 {
+    private sealed class MatchWindow : FixMatchWindow
+    {
+        public void RaiseOpened() => OnOpened(EventArgs.Empty);
+    }
+
+    private sealed class SearchHandler : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Paths.Add(request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage { Content = new StringContent("""{"success":true,"data":[]}""") });
+        }
+    }
+
     [Fact]
     public async Task ThemeAndViewsLoadWithoutDesktopLifetime()
     {
@@ -21,8 +41,27 @@ public sealed class RuntimeTests
                 Assert.NotEmpty(Application.Current.Styles);
                 var window = new MainWindow();
                 Assert.Null(window.DataContext);
-                Assert.NotNull(new GameListView().Content);
+                var library = new GameListView();
+                var headers = library.GetLogicalDescendants().OfType<Button>().ToList();
+                var review = headers.Single(b => b.CommandParameter as string == "NeedsMatchReview");
+                var installed = headers.Single(b => b.CommandParameter as string == "Installed");
+                Assert.Equal(Grid.GetColumn(installed) - 1, Grid.GetColumn(review));
+                var rows = library.FindControl<ListBox>("GameRows")!;
+                var row = Assert.IsType<Grid>(rows.ItemTemplate!.Build(new DetectedGame { NeedsMatchReview = true }));
+                var marker = row.Children.OfType<TextBlock>().Single(t => t.Text == "⚠");
+                Assert.Equal(Grid.GetColumn(review), Grid.GetColumn(marker));
+                Assert.Equal(((Grid)review.Parent!).ColumnDefinitions.ToString(), row.ColumnDefinitions.ToString());
                 Assert.NotNull(new SettingsView().Content);
+                using var handler = new SearchHandler();
+                var media = new MediaService("fixture", Path.GetTempPath(), new SyncLogger(false), handler);
+                var vm = new FixMatchViewModel(new DetectedGame { Title = "Fixture" }, media);
+                var match = new MatchWindow { DataContext = vm };
+                Assert.NotNull(match.Content);
+                Assert.Empty(handler.Paths);
+                match.RaiseOpened();
+                Assert.Equal("/api/v2/search/autocomplete/Fixture", Assert.Single(handler.Paths));
+                match.Close();
+                vm.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 window.Close();
                 finished.SetResult();
             }

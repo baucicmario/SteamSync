@@ -37,7 +37,7 @@ Use Steam's normal **Exit** command and wait for it to close before each ordinar
 - [ ] **9 · Owned but uninstalled.** Enable **Show owned but uninstalled games** and click **Detect Games**. Clear filters, click **Deselect All** and select only one supported uninstalled game B. Note B's AppID.
   - Sync and inspect Steam. **Expect** only B to be added, with grey artwork when available. If you accept a possible automatic download, open B and note whether the correct launcher and product appear.
   - Turn the option off, sync, then turn it on and sync again. **Expect** B to be hidden and restored with the same AppID. If you later install B normally, detect and sync again. Check for one playable entry and normal artwork. No uninstall is required.
-- [ ] **10 · Fix Match.** If SteamGridDB is already configured, open **Fix Match** on A. Search and cancel first. Confirm the original match remains. Reopen, select the correct edition and choose **Use selected match**. Restart and run **Full rescan**. **Expect** the chosen match to persist without changing the shortcut AppID or another edition. Record any incorrect artwork separately.
+- [ ] **10 · Fix Match.** If SteamGridDB is configured, open **Fix Match** on A. Check that results appear automatically. Cancel and verify the original match and review state remain. Reopen, select the correct edition and choose **Confirm match**. Restart and run **Full rescan**. **Expect** the warning to clear and the choice to persist without changing the shortcut AppID or another edition. If prompted, check that **Show me** sorts flagged games first and **Don't show this again** can be reversed in Settings.
 
 ## Send back
 

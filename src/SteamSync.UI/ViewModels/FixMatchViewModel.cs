@@ -45,23 +45,16 @@ public partial class FixMatchViewModel : ViewModelBase, IAsyncDisposable
         Title = game.Title;
         Platform = game.SourcePlatform.Length == 0 ? game.Platform : game.SourcePlatform;
         SourceId = game.SourceId;
-        SourceTitle = game.SourceTitle.Length == 0 ? game.Title : game.SourceTitle;
+        SourceTitle = string.IsNullOrWhiteSpace(game.SourceTitle) ? game.Title : game.SourceTitle;
         _query = SourceTitle;
         _evidence = Path.GetFileName(game.ExePath) ?? "No local executable";
         _currentId = game.ManualMatchId ?? game.SteamGridDbId;
-        var grid = _currentId == null ? "Unmatched" :
-            $"{(game.ManualMatchId.HasValue ? "Manual" : "Automatic")} Grid #{_currentId}";
+        string kind = game.ManualMatchId.HasValue ? "Manual" : game.NeedsMatchReview ? "Suggested" : "Automatic";
+        var grid = _currentId == null ? "Unmatched" : $"{kind} Grid #{_currentId}";
         CurrentMatch = $"{grid} · Steam {game.OfficialSteamAppId?.ToString() ?? "unknown"} · Shortcut {game.SteamAppId}";
     }
 
-    public async Task LoadCurrentAsync()
-    {
-        if (_currentId == null) return;
-        Query = $"#{_currentId}";
-        await SearchCommand.ExecuteAsync(null);
-        Query = SourceTitle;
-        if (Selected != null) Status = "Showing the current match. Search to compare other editions.";
-    }
+    public Task OpenAsync() => SearchCommand.ExecuteAsync(null);
 
     public async Task LoadEvidenceAsync(string path)
     {
@@ -91,16 +84,32 @@ public partial class FixMatchViewModel : ViewModelBase, IAsyncDisposable
         Selected = null;
         Candidates = [];
         Status = "Searching SteamGridDB…";
+        IReadOnlyList<MatchCandidate> results = [];
         try
         {
-            Candidates = await _media.SearchMatchesAsync(Query, SourceTitle, _lifetime.Token);
-            Status = Candidates.Count == 0 ? "No results. Try a shorter title or #ID."
-                : $"{Candidates.Count} results. Check the edition and year before applying.";
-            Selected = Candidates.FirstOrDefault(c => c.Id == _currentId);
+            results = await _media.SearchMatchesAsync(Query, SourceTitle, _lifetime.Token);
+            // A saved edition can be absent from autocomplete. Keep it available for confirmation.
+            if (Query == SourceTitle && _currentId is int id && results.All(c => c.Id != id))
+            {
+                var current = await _media.SearchMatchesAsync($"#{id}", SourceTitle, _lifetime.Token);
+                results = [.. current, .. results];
+            }
+            _lifetime.Token.ThrowIfCancellationRequested();
+            Status = results.Count == 0 ? "No results. Try a shorter title or #ID."
+                : "Check the edition and year, then confirm the match.";
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
         catch (Exception ex) { Status = $"Search failed. {ex.Message}"; }
         finally { IsBusy = false; }
+
+        if (_lifetime.IsCancellationRequested) return;
+        if (Query == SourceTitle && _currentId is int saved && results.All(c => c.Id != saved))
+        {
+            var unavailable = new MatchCandidate(saved, $"Saved Grid #{saved}", null, "Listing unavailable");
+            results = [unavailable, .. results];
+        }
+        Candidates = results;
+        Selected = Candidates.FirstOrDefault(c => c.Id == _currentId) ?? Candidates.FirstOrDefault();
     }
 
     partial void OnSelectedChanged(MatchCandidate? value)

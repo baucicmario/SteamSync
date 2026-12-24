@@ -47,7 +47,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
     }
 
     [Fact]
-    public async Task Enrichment_PreservesManualOverrides_AndRejectsTitleTies()
+    public async Task Enrichment_PreservesManualOverrides_AndFlagsTheFirstTiedCandidate()
     {
         var old = Game();
         old.SourceTitle = "Need for Speed Most Wanted (2005)";
@@ -74,7 +74,8 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         Assert.Equal(1, newer.SteamGridDbId);
         Assert.False(old.IsVR);
         Assert.True(newer.IsVR);
-        Assert.Null(ambiguous.SteamGridDbId);
+        Assert.Equal(1, ambiguous.SteamGridDbId);
+        Assert.Null(ambiguous.ManualMatchId);
         Assert.True(ambiguous.NeedsMatchReview);
         ambiguous.ManualMatchId = 21;
         await service.EnrichAsync([old, newer, ambiguous]);
@@ -431,7 +432,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         await service.EnrichAsync([moss, old, tie]);
         Assert.Equal(1, moss.SteamGridDbId);
         Assert.Equal(3, old.SteamGridDbId);
-        Assert.Null(tie.SteamGridDbId);
+        Assert.Equal(4, tie.SteamGridDbId);
         Assert.True(tie.NeedsMatchReview);
     }
 
@@ -570,7 +571,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         var game = Game();
         game.SetGridMatch(123);
         var vm = new SteamSync.UI.ViewModels.FixMatchViewModel(game, Service(provider));
-        var request = vm.SearchCommand.ExecuteAsync(null);
+        var request = vm.OpenAsync();
         await provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await vm.DisposeAsync();
         await request;
@@ -678,6 +679,7 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
         using var service = Service(provider);
         await service.EnrichAsync([game]);
         Assert.Null(game.SteamGridDbId);
+        Assert.True(game.NeedsMatchReview);
         Assert.Equal(1, provider.Calls);
     }
 
@@ -836,6 +838,76 @@ public sealed class MediaServiceTests(Xunit.Abstractions.ITestOutputHelper outpu
             Written = new Dictionary<string, ArtworkIndex.Output> { ["Grid"] = entry, ["GRID"] = entry with { Variant = "other" } }
         }));
         Assert.Throws<InvalidDataException>(() => ArtworkIndex.Load(path));
+    }
+
+    [Fact]
+    public async Task FirstValidLooseSuggestionIsUsableForArtworkAndResetDoesNotConfirmIt()
+    {
+        var game = Game();
+        game.SourceTitle = "Example";
+        game.StoreChecked = true;
+        using var provider = new Provider(_ => Json(new
+        {
+            success = true, data = new[]
+            {
+                new { id = 0, name = "Invalid" }, new { id = 4, name = " " },
+                new { id = 7, name = "Example Remaster" }, new { id = 8, name = "Example Deluxe" }
+            }
+        }));
+        using var media = Service(provider);
+        await media.EnrichAsync([game]);
+        await media.EnrichAsync([game]);
+        Assert.Equal(1, provider.Calls);
+        Assert.Equal(7, game.SteamGridDbId);
+        Assert.True(game.NeedsMatchReview);
+        Assert.Null(game.ManualMatchId);
+        using var images = ArtworkProvider(Poster());
+        using var artwork = Service(images);
+        await artwork.SyncArtworkAsync([game], [Path.Combine(_root, "grid")]);
+        Assert.True(game.ArtworkCached);
+        Assert.True(game.NeedsMatchReview);
+        game.SetGridMatch(null);
+        Assert.True(game.NeedsMatchReview);
+        Assert.Null(game.SteamGridDbId);
+    }
+
+    [Fact]
+    public async Task OpeningFixMatchSearchesByTitleAndKeepsMissingCurrentEditionAvailable()
+    {
+        var game = Game();
+        game.SteamGridDbId = 71;
+        game.NeedsMatchReview = true;
+        using var provider = new Provider(uri => Uri.UnescapeDataString(uri.AbsolutePath) switch
+        {
+            "/api/v2/search/autocomplete/Example II" => Json(new { success = true, data = new[] { new { id = 77, name = "Example II" } } }),
+            "/api/v2/games/id/71" => Json(new { success = true, data = new { id = 71, name = "Example II Classic" } }),
+            _ => throw new InvalidOperationException(uri.AbsolutePath)
+        });
+        await using var vm = new SteamSync.UI.ViewModels.FixMatchViewModel(game, Service(provider));
+        await vm.OpenAsync();
+        Assert.Equal("Example II", vm.Query);
+        Assert.Equal([71, 77], vm.Candidates.Select(c => c.Id));
+        Assert.Equal(71, vm.Selected?.Id);
+        Assert.True(game.NeedsMatchReview);
+        Assert.Null(game.ManualMatchId);
+    }
+
+    [Fact]
+    public async Task MissingSavedListingDoesNotDiscardSuccessfulTitleSearchOrSwitchTheMatch()
+    {
+        var game = Game();
+        game.SteamGridDbId = 71;
+        game.NeedsMatchReview = true;
+        using var provider = new Provider(uri => uri.AbsolutePath.EndsWith("/games/id/71")
+            ? throw new HttpRequestException("Fixture unavailable")
+            : Json(new { success = true, data = new[] { new { id = 77, name = "Example II" } } }));
+        await using var vm = new SteamSync.UI.ViewModels.FixMatchViewModel(game, Service(provider));
+        await vm.OpenAsync();
+        Assert.Equal(71, vm.Selected?.Id);
+        Assert.Contains("unavailable", vm.Selected!.Evidence);
+        Assert.Contains(vm.Candidates, c => c.Id == 77);
+        Assert.True(game.NeedsMatchReview);
+        Assert.Null(game.ManualMatchId);
     }
 
     private static byte[] Poster()

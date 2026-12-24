@@ -42,7 +42,7 @@ public sealed partial class MediaService : IDisposable
     private static ParallelOptions Batch(CancellationToken ct) =>
         new() { MaxDegreeOfParallelism = 6, CancellationToken = ct };
 
-    public Task EnrichAsync(IReadOnlyList<DetectedGame> games, CancellationToken ct = default) =>
+    public Task EnrichAsync(IReadOnlyList<DetectedGame> games, CancellationToken ct = default, bool retryUnmatched = false) =>
         Parallel.ForEachAsync(games, Batch(ct), async (game, token) =>
         {
             if (game.ManualMatchId is > 0)
@@ -64,14 +64,15 @@ public sealed partial class MediaService : IDisposable
                 }
             }
 
-            if (_http.CanSearch && game.ManualMatchId == null && game.SteamGridDbId == null && !game.MatchChecked)
+            if (_http.CanSearch && game.ManualMatchId == null && game.SteamGridDbId == null &&
+                (!game.MatchChecked || retryUnmatched && game.NeedsMatchReview))
             {
                 try
                 {
-                    var match = await ResolveGridAsync(game, token);
-                    game.SteamGridDbId = match?.Id;
-                    game.NeedsMatchReview = match == null;
-                    game.MatchChecked = match != null || game.StoreChecked;
+                    var (id, needsReview) = await ResolveGridAsync(game, token);
+                    game.SteamGridDbId = id;
+                    game.NeedsMatchReview |= needsReview;
+                    game.MatchChecked = id.HasValue || game.StoreChecked;
                 }
                 catch (Exception ex) when (IsProviderFailure(ex, token))
                 {
@@ -154,7 +155,7 @@ public sealed partial class MediaService : IDisposable
     private sealed record Mapping([property: JsonPropertyName("success")] bool Success,
         [property: JsonPropertyName("data")] SteamGridDbGame? Data);
 
-    private async Task<SteamGridDbGame?> ResolveGridAsync(DetectedGame game, CancellationToken ct)
+    private async Task<(int? Id, bool NeedsReview)> ResolveGridAsync(DetectedGame game, CancellationToken ct)
     {
         if (game.OfficialSteamAppId is > 0)
         {
@@ -162,27 +163,28 @@ public sealed partial class MediaService : IDisposable
             {
                 var response = await _http.GetJsonAsync<Mapping>(
                     $"{MediaHttpClient.GridApi}/games/steam/{game.OfficialSteamAppId}", ct);
-                if (response is { Success: true, Data.Id: > 0 }) return response.Data;
+                if (response is { Success: true, Data.Id: > 0 }) return (response.Data.Id, false);
             }
             catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { }
         }
 
         string title = SourceName(game);
-        if (string.IsNullOrWhiteSpace(title)) return null;
+        if (string.IsNullOrWhiteSpace(title)) return (null, true);
+        int? firstSuggestion = null;
         foreach (var (query, normalized) in GridQueries(title))
         {
             var year = ReleaseYear(normalized);
-            var results = await SearchGridAsync(query, ct);
-            var candidates = results.Where(g => g is { Id: > 0, Name.Length: > 0 } &&
-                (Normalize(g.Name) == normalized ||
+            var results = (await SearchGridAsync(query, ct)).Where(IsGridCandidate).ToList();
+            firstSuggestion ??= results.FirstOrDefault()?.Id;
+            var candidates = results.Where(g => Normalize(g.Name) == normalized ||
                  year.Success && Normalize(g.Name) == normalized[..year.Index] &&
                  g.ReleaseDate is >= -62135596800 and <= 253402300799 &&
-                 DateTimeOffset.FromUnixTimeSeconds(g.ReleaseDate.Value).Year == int.Parse(year.Groups[1].Value)))
+                 DateTimeOffset.FromUnixTimeSeconds(g.ReleaseDate.Value).Year == int.Parse(year.Groups[1].Value))
                 .DistinctBy(g => g.Id).Take(2).ToList();
-            if (candidates.Count == 1) return candidates[0];
-            if (candidates.Count > 1) return null; // Never broaden past an ambiguous tie.
+            if (candidates.Count > 0) return (candidates[0].Id, candidates.Count > 1);
         }
-        return null;
+        // Use provider order only after all more specific lookups have failed.
+        return (firstSuggestion, true);
     }
 
     private async Task ResolveStoreAsync(DetectedGame game, CancellationToken ct)

@@ -17,7 +17,10 @@ public sealed partial class MediaService
         return search.Data;
     }
 
-    // Only the explicit query leaves the machine. Source titles and local file evidence stay local.
+    private static bool IsGridCandidate(SteamGridDbGame? game) =>
+        game is { Id: > 0 } && !string.IsNullOrWhiteSpace(game.Name);
+
+    // Send only the search query. Local executable evidence stays on this machine.
     public async Task<IReadOnlyList<MatchCandidate>> SearchMatchesAsync(string query, string sourceTitle, CancellationToken ct)
     {
         query = query.Trim();
@@ -46,7 +49,7 @@ public sealed partial class MediaService
 
         var source = Normalize(sourceTitle);
         var year = ReleaseYear(source);
-        return results.Where(g => g is { Id: > 0, Name.Length: > 0 }).DistinctBy(g => g.Id).Select(g =>
+        return results.Where(IsGridCandidate).DistinctBy(g => g.Id).Select(g =>
         {
             int? released = g.ReleaseDate is >= -62135596800 and <= 253402300799
                 ? DateTimeOffset.FromUnixTimeSeconds(g.ReleaseDate.Value).Year : null;

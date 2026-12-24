@@ -32,6 +32,8 @@
           <TextBlock Text="API Integration" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
           <TextBlock Text="SteamGridDB API Key (Required for artwork):" Foreground="#9e9ea8" FontSize="13"/>
           <TextBox Text="{Binding SteamGridDbApiKey}" PasswordChar="*" PlaceholderText="Paste Bearer token here..." CornerRadius="6"/>
+          <CheckBox IsChecked="{Binding ShowMatchReviewPrompt, Mode=TwoWay}"
+                    Content="Show a reminder when game matches need review"/>
         </StackPanel>
       </Border>
 

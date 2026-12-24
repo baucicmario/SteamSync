@@ -17,6 +17,14 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly SettingsStore _store;
     public ObservableCollection<SteamProfileChoice> Profiles { get; } = new();
 
+    // The library can dismiss the prompt while this settings view model is inactive.
+    private bool? _pendingReviewPrompt;
+    public bool ShowMatchReviewPrompt
+    {
+        get => _pendingReviewPrompt ?? _store.Current.ShowMatchReviewPrompt;
+        set => SetProperty(ref _pendingReviewPrompt, value);
+    }
+
     [ObservableProperty]
     private string _steamGridDbApiKey = string.Empty;
 
@@ -89,6 +97,7 @@ public partial class SettingsViewModel : ViewModelBase
             _store.Save(settings =>
             {
                 settings.SteamGridDbApiKey = SteamGridDbApiKey.Trim();
+                if (_pendingReviewPrompt is bool show) settings.ShowMatchReviewPrompt = show;
                 if (Profiles.Count != 0)
                     settings.SelectedProfiles = Profiles.Where(p => p.Selected).Select(p => p.Id).ToList();
                 settings.DetectEpic = DetectEpic;
@@ -100,6 +109,7 @@ public partial class SettingsViewModel : ViewModelBase
                 settings.DetectXbox = DetectXbox;
                 settings.CustomScanDirectories = CustomScanDirectories.ToList();
             });
+            _pendingReviewPrompt = null;
             StatusMessage = "Settings saved successfully.";
         }
         catch (Exception ex)

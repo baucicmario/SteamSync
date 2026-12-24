@@ -228,7 +228,9 @@ dotnet test tests/SteamSync.Core.Tests/SteamSync.Core.Tests.csproj -c Release --
 
 ## Fixing a match
 
-Enable **Needs match review** to narrow the Games list or choose **Fix Match** on any row. With a saved SteamGridDB API key, search by title or enter a Grid ID such as `#123`. Compare the source, release year, executable hints and preview, then choose **Use selected match**. The choice is saved immediately for that source product. The next sync updates eligible managed artwork in selected profiles. **Reset to automatic** clears the Grid override and retries on the next eligible detection or sync. Steam launch commands, manual VR and user artwork are independent.
+Choose **Show me** in the reminder or click the **Needs match review** column to bring flagged games to the top. SteamSync uses the first available suggestion for uncertain matches and leaves the warning in place. If there are no results, the game stays unmatched. You can turn reminders back on in **Settings → API Integration**.
+
+**Fix Match** searches automatically with your saved SteamGridDB API key. Check the edition and preview, or refine the search by title or `#ID`. Choose **Confirm match** to accept the suggestion or a different result and clear the warning. **Reset to automatic** retries on the next eligible detection or sync. The next sync updates eligible managed artwork. Launch commands, manual VR and user artwork stay independent.
 
 ## Configuration
 

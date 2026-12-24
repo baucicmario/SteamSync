@@ -4,10 +4,9 @@ using SteamSync.Core.Models;
 namespace SteamSync.Core.Detection;
 
 /// <summary>
-/// Reads Epic Games Store manifests from ProgramData to detect installed games,
-/// and reads the Epic Games launcher catalog cache for owned (but uninstalled) games.
-/// Epic stores .item manifest files in: C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\
-/// Epic stores catalog cache in: C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin
+/// Reads Epic Games Store manifests from legacy ProgramData or the newer eglv2 JSONL journal
+/// to detect installed games, and reads the launcher catalog cache for metadata and owned
+/// (but uninstalled) games.
 /// </summary>
 public class EpicGamesDetector : DetectorStatus, IGameDetector
 {
@@ -45,27 +44,34 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
     };
 
     private readonly bool _includeUninstalled;
-
     private readonly string _manifestsPath;
     private readonly string _catalogPath;
+    private readonly IReadOnlyList<string> _eglv2Paths;
 
-    public EpicGamesDetector(bool includeUninstalled = true, string? dataPath = null)
+    public EpicGamesDetector(bool includeUninstalled = true, string? dataPath = null, string? eglv2Path = null)
     {
         _includeUninstalled = includeUninstalled;
         _manifestsPath = dataPath == null ? ManifestsPath : Path.Combine(dataPath, "Manifests");
         _catalogPath = dataPath == null ? CatalogCachePath : Path.Combine(dataPath, "Catalog", "catcache.bin");
+        _eglv2Paths = eglv2Path != null
+            ? [eglv2Path]
+            : dataPath != null
+                ? [dataPath]
+                : GetDefaultEglv2Paths();
     }
 
     public async Task<IReadOnlyList<DetectedGame>> DetectGamesAsync(CancellationToken cancellationToken = default)
     {
         StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
+        bool anyInventoryFound = false;
 
-        // 1. Scan for installed games using manifests
+        // 1. Scan legacy ProgramData manifests
         try
         {
             if (Directory.Exists(_manifestsPath))
             {
+                anyInventoryFound = true;
                 foreach (var file in new DirectoryInfo(_manifestsPath).EnumerateFiles("*.item"))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -104,130 +110,428 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
             Warn($"Error reading manifests: {ex.Message}");
         }
 
-        // 2. Scan catalog cache for all owned games
-        if (_includeUninstalled && File.Exists(_catalogPath))
+        // 2. Scan eglv2 installations.jsonl and catalog-cache.json
+        var v2Catalog = new Dictionary<string, CatalogParseResult>(StringComparer.OrdinalIgnoreCase);
+        var v2JournalEntries = new List<JournalEntry>();
+        foreach (var v2Root in _eglv2Paths)
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            var journalPath = Path.Combine(v2Root, "installations.jsonl");
+            if (File.Exists(journalPath))
             {
-                var base64 = await File.ReadAllTextAsync(_catalogPath, cancellationToken);
-                var bytes = Convert.FromBase64String(base64);
-                var json = System.Text.Encoding.UTF8.GetString(bytes);
-
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                anyInventoryFound = true;
+                try
                 {
-                    foreach (var item in doc.RootElement.EnumerateArray())
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                        var title = item.TryGetProperty("title", out var titleProp) ? titleProp.GetString() : null;
-                        var ns = item.TryGetProperty("namespace", out var nsProp) ? nsProp.GetString() : "";
-
-                        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title))
-                            continue;
-
-                        if (!string.IsNullOrEmpty(ns) && ExcludedNamespaces.Contains(ns))
-                            continue;
-
-                        // Skip if already added as an installed game
-                        if (gamesMap.ContainsKey(id))
-                            continue;
-
-                        var categories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        if (item.TryGetProperty("categories", out var cats) && cats.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var cat in cats.EnumerateArray())
-                            {
-                                if (cat.TryGetProperty("path", out var pathProp))
-                                {
-                                    var path = pathProp.GetString();
-                                    if (!string.IsNullOrEmpty(path)) categories.Add(path);
-                                }
-                            }
-                        }
-
-                        // Must belong to a valid game category
-                        bool hasValidCategory = categories.Contains("games") || 
-                                                categories.Contains("games/experience") || 
-                                                categories.Contains("applications") || 
-                                                categories.Contains("application") || 
-                                                categories.Contains("freegames");
-
-                        if (!hasValidCategory)
-                            continue;
-
-                        // Reject excluded non-game categories
-                        if (categories.Any(c => ExcludedCategories.Contains(c) || 
-                                                c.StartsWith("engines/", StringComparison.OrdinalIgnoreCase) || 
-                                                c.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) || 
-                                                c.StartsWith("projects/", StringComparison.OrdinalIgnoreCase) || 
-                                                c.StartsWith("asset-format/", StringComparison.OrdinalIgnoreCase)))
-                            continue;
-
-                        // Filter unlaunchable addons / DLCs
-                        bool isAddon = categories.Contains("addons") || categories.Contains("addons/durable");
-                        bool isLaunchableAddon = categories.Contains("addons/launchable");
-                        if (isAddon && !isLaunchableAddon)
-                            continue;
-
-                        // Check mainGameItem (if it points to another main game item, it's a DLC)
-                        if (item.TryGetProperty("mainGameItem", out var mainGameProp) && !isLaunchableAddon)
-                        {
-                            if (mainGameProp.ValueKind == JsonValueKind.Object && mainGameProp.TryGetProperty("id", out var mgId))
-                            {
-                                var mgIdStr = mgId.GetString();
-                                if (!string.IsNullOrWhiteSpace(mgIdStr))
-                                    continue;
-                            }
-                        }
-
-                        if (IsExcludedTitle(title))
-                            continue;
-
-                        string? storeSlug = null;
-                        if (item.TryGetProperty("customAttributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
-                        {
-                            if (attrs.TryGetProperty("com.epicgames.app.productSlug", out var attr))
-                            {
-                                var val = attr.TryGetProperty("value", out var v) ? v.GetString() : null;
-                                if (!string.IsNullOrEmpty(val))
-                                {
-                                    storeSlug = val.Replace("/home", "").Split('/')[0];
-                                }
-                            }
-                        }
-
-                        var game = new DetectedGame
-                        {
-                            Title = title,
-                            SourceId = id,
-                            Platform = PlatformId,
-                            IsOwned = true
-                        };
-                        // Multiple artifacts can denote editions or different platforms. Do not guess.
-                        string? artifact = null;
-                        if (item.TryGetProperty("releaseInfo", out var releases) && releases.ValueKind == JsonValueKind.Array)
-                        {
-                            var names = releases.EnumerateArray()
-                                .Where(r => r.TryGetProperty("appId", out _) &&
-                                    (!r.TryGetProperty("platform", out var platforms) ||
-                                     platforms.EnumerateArray().Any(p => p.GetString() == "Windows")))
-                                .Select(r => r.GetProperty("appId").GetString()).Distinct().ToList();
-                            if (names.Count == 1) artifact = names[0];
-                        }
-                        SetInstaller(game, ns, artifact, storeSlug);
-                        gamesMap[id] = game;
-                    }
+                    var file = new FileInfo(journalPath);
+                    var read = Cache == null
+                        ? ReadInstallationsJournal(file)
+                        : Cache.Read(file, () => ReadInstallationsJournal(file));
+                    foreach (var warning in read.Warnings) Warn(warning);
+                    v2JournalEntries.AddRange(read.Entries);
+                    InventoryRead = true;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Warn($"Error reading installations.jsonl: {ex.Message}");
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+        }
+
+        if (v2JournalEntries.Count > 0 || _includeUninstalled)
+        {
+            foreach (var v2Root in _eglv2Paths)
             {
-                Warn($"Error reading catalog cache: {ex.Message}");
+                cancellationToken.ThrowIfCancellationRequested();
+                var v2CatalogPath = Path.Combine(v2Root, "cache", "prod", "catalog-cache.json");
+                if (File.Exists(v2CatalogPath))
+                {
+                    await LoadV2CatalogAsync(v2CatalogPath, v2Catalog, cancellationToken);
+                }
+            }
+        }
+
+        foreach (var entry in v2JournalEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var id = string.IsNullOrWhiteSpace(entry.ItemId) ? null : entry.ItemId;
+            if (!entry.Complete)
+            {
+                Warn($"Installation incomplete for {id ?? entry.ArtifactId ?? entry.InstallationId}. Confirm on a later scan.");
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(entry.Directory) || string.IsNullOrWhiteSpace(entry.LaunchExecutable) ||
+                !Path.IsPathFullyQualified(entry.Directory) || Path.IsPathRooted(entry.LaunchExecutable) ||
+                !entry.LaunchExecutable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                Warn($"Missing or invalid launch path for Epic installation {id ?? entry.InstallationId}.");
+                continue;
+            }
+            var exePath = Path.GetFullPath(entry.LaunchExecutable, entry.Directory);
+            if (!exePath.StartsWith(Path.TrimEndingDirectorySeparator(entry.Directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                Warn($"Launch path outside installation for Epic installation {id ?? entry.InstallationId}.");
+                continue;
+            }
+            if (!CheckInstall(entry.Directory) || !File.Exists(exePath))
+            {
+                Warn($"Cannot verify installed executable for Epic installation {id ?? entry.InstallationId}.");
+                continue;
+            }
+
+            var sourceId = id ?? "path:" + entry.Directory;
+            if (gamesMap.ContainsKey(sourceId))
+                continue;
+
+            string? title = null;
+            string? storeSlug = null;
+            string? ns = entry.Namespace;
+            if (id != null && v2Catalog.TryGetValue(id, out var catalogInfo))
+            {
+                if (catalogInfo.Rejected)
+                    continue;
+                var item = catalogInfo.Item!;
+                title = item.Title;
+                storeSlug = item.StoreSlug;
+                if (string.IsNullOrWhiteSpace(ns)) ns = item.Namespace;
+            }
+            else
+            {
+                title = Path.GetFileName(Path.TrimEndingDirectorySeparator(entry.Directory));
+                if (string.IsNullOrWhiteSpace(title)) title = entry.ArtifactId;
+                if (string.IsNullOrWhiteSpace(title) || IsExcludedTitle(title))
+                    continue;
+                Notice($"Using fallback title for Epic installation {sourceId}; catalog metadata missing.");
+            }
+
+            var game = new DetectedGame
+            {
+                Title = title,
+                SourceId = sourceId,
+                Platform = PlatformId,
+                IsOwned = true,
+                IsInstalled = true,
+                ExePath = exePath,
+                StartDir = entry.Directory
+            };
+            SetInstaller(game, ns, entry.ArtifactId, storeSlug);
+            gamesMap[sourceId] = game;
+        }
+
+        if (!anyInventoryFound)
+        {
+            Notice("No Epic inventory found (neither legacy Manifests nor eglv2 installations.jsonl).");
+        }
+
+        // 3. Add uninstalled catalog items from legacy catcache.bin and eglv2 catalog-cache.json
+        if (_includeUninstalled)
+        {
+            if (File.Exists(_catalogPath))
+            {
+                try
+                {
+                    var base64 = await File.ReadAllTextAsync(_catalogPath, cancellationToken);
+                    var bytes = Convert.FromBase64String(base64);
+                    var json = System.Text.Encoding.UTF8.GetString(bytes);
+
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in doc.RootElement.EnumerateArray())
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var parsed = ParseCatalogItem(item);
+                            if (parsed.Item == null || gamesMap.ContainsKey(parsed.Item.Id))
+                                continue;
+                            AddUninstalledCatalogGame(gamesMap, parsed.Item);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Warn($"Error reading catalog cache: {ex.Message}");
+                }
+            }
+
+            foreach (var parsed in v2Catalog.Values)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (parsed.Item == null || gamesMap.ContainsKey(parsed.Item.Id))
+                    continue;
+                AddUninstalledCatalogGame(gamesMap, parsed.Item);
             }
         }
 
         return gamesMap.Values.ToList();
+    }
+
+    private void AddUninstalledCatalogGame(Dictionary<string, DetectedGame> gamesMap, CatalogItem item)
+    {
+        var game = new DetectedGame
+        {
+            Title = item.Title,
+            SourceId = item.Id,
+            Platform = PlatformId,
+            IsOwned = true
+        };
+        SetInstaller(game, item.Namespace, item.Artifact, item.StoreSlug);
+        gamesMap[item.Id] = game;
+    }
+
+    private async Task LoadV2CatalogAsync(
+        string catalogPath,
+        Dictionary<string, CatalogParseResult> target,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var stream = File.OpenRead(catalogPath);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("items", out var items) ||
+                items.ValueKind != JsonValueKind.Object)
+            {
+                Warn($"Unsupported Epic catalog cache format: {Path.GetFileName(catalogPath)}");
+                return;
+            }
+
+            foreach (var prop in items.EnumerateObject())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (prop.Value.ValueKind != JsonValueKind.Object ||
+                    !prop.Value.TryGetProperty("item", out var item) ||
+                    item.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var parsed = ParseCatalogItem(item);
+                var key = parsed.Item?.Id ?? prop.Name;
+                if (!string.IsNullOrWhiteSpace(key) && !target.ContainsKey(key))
+                    target[key] = parsed;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Warn($"Error reading eglv2 catalog cache: {ex.Message}");
+        }
+    }
+
+    private sealed record CatalogItem(string Id, string Title, string Namespace, string? Artifact, string? StoreSlug);
+    private sealed record CatalogParseResult(CatalogItem? Item, bool Rejected);
+
+    private static CatalogParseResult ParseCatalogItem(JsonElement item)
+    {
+        var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+        var title = item.TryGetProperty("title", out var titleProp) ? titleProp.GetString() : null;
+        var ns = item.TryGetProperty("namespace", out var nsProp) ? nsProp.GetString() ?? "" : "";
+
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(title))
+            return new CatalogParseResult(null, false);
+
+        if (!string.IsNullOrEmpty(ns) && ExcludedNamespaces.Contains(ns))
+            return new CatalogParseResult(null, true);
+
+        var categories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (item.TryGetProperty("categories", out var cats) && cats.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var cat in cats.EnumerateArray())
+            {
+                if (cat.ValueKind == JsonValueKind.Object && cat.TryGetProperty("path", out var pathProp))
+                {
+                    var path = pathProp.GetString();
+                    if (!string.IsNullOrEmpty(path)) categories.Add(path);
+                }
+            }
+        }
+
+        // Must belong to a valid game category
+        bool hasValidCategory = categories.Contains("games") ||
+                                categories.Contains("games/experience") ||
+                                categories.Contains("applications") ||
+                                categories.Contains("application") ||
+                                categories.Contains("freegames");
+
+        if (!hasValidCategory)
+            return new CatalogParseResult(null, true);
+
+        // Reject excluded non-game categories
+        if (categories.Any(c => ExcludedCategories.Contains(c) ||
+                                c.StartsWith("engines/", StringComparison.OrdinalIgnoreCase) ||
+                                c.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) ||
+                                c.StartsWith("projects/", StringComparison.OrdinalIgnoreCase) ||
+                                c.StartsWith("asset-format/", StringComparison.OrdinalIgnoreCase)))
+            return new CatalogParseResult(null, true);
+
+        // Filter unlaunchable addons / DLCs
+        bool isAddon = categories.Contains("addons") || categories.Contains("addons/durable");
+        bool isLaunchableAddon = categories.Contains("addons/launchable");
+        if (isAddon && !isLaunchableAddon)
+            return new CatalogParseResult(null, true);
+
+        // Check mainGameItem (if it points to another main game item, it's a DLC)
+        if (item.TryGetProperty("mainGameItem", out var mainGameProp) && !isLaunchableAddon)
+        {
+            if (mainGameProp.ValueKind == JsonValueKind.Object && mainGameProp.TryGetProperty("id", out var mgId))
+            {
+                var mgIdStr = mgId.GetString();
+                if (!string.IsNullOrWhiteSpace(mgIdStr))
+                    return new CatalogParseResult(null, true);
+            }
+        }
+
+        if (IsExcludedTitle(title))
+            return new CatalogParseResult(null, true);
+
+        string? storeSlug = null;
+        if (item.TryGetProperty("customAttributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
+        {
+            if (attrs.TryGetProperty("com.epicgames.app.productSlug", out var attr) && attr.ValueKind == JsonValueKind.Object)
+            {
+                var val = attr.TryGetProperty("value", out var v) ? v.GetString() : null;
+                if (!string.IsNullOrEmpty(val))
+                {
+                    storeSlug = val.Replace("/home", "").Split('/')[0];
+                }
+            }
+        }
+
+        // Multiple artifacts can denote editions or different platforms. Do not guess.
+        string? artifact = null;
+        if (item.TryGetProperty("releaseInfo", out var releases) && releases.ValueKind == JsonValueKind.Array)
+        {
+            var names = releases.EnumerateArray()
+                .Where(r => r.ValueKind == JsonValueKind.Object &&
+                    r.TryGetProperty("appId", out _) &&
+                    (!r.TryGetProperty("platform", out var platforms) ||
+                     (platforms.ValueKind == JsonValueKind.Array &&
+                      platforms.EnumerateArray().Any(p => p.GetString() == "Windows"))))
+                .Select(r => r.GetProperty("appId").GetString()).Distinct().ToList();
+            if (names.Count == 1) artifact = names[0];
+        }
+
+        return new CatalogParseResult(new CatalogItem(id, title, ns, artifact, storeSlug), false);
+    }
+
+    private sealed record JournalEntry(
+        string InstallationId,
+        string? ItemId,
+        string? Namespace,
+        string? ArtifactId,
+        string? MainArtifactId,
+        string? ParentInstallationId,
+        string? Platform,
+        string? Directory,
+        string? LaunchExecutable,
+        bool Complete,
+        bool IsFab,
+        DateTimeOffset? WrittenAt,
+        int LineOrder);
+
+    private sealed record JournalRead(List<JournalEntry> Entries, List<string> Warnings);
+
+    private static JournalRead ReadInstallationsJournal(FileInfo file)
+    {
+        var latestById = new Dictionary<string, JournalEntry>(StringComparer.OrdinalIgnoreCase);
+        var warnings = new List<string>();
+        int lineOrder = 0;
+
+        foreach (var rawLine in File.ReadLines(file.FullName))
+        {
+            lineOrder++;
+            if (string.IsNullOrWhiteSpace(rawLine)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(rawLine);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    warnings.Add($"Malformed entry in {file.Name} line {lineOrder}.");
+                    continue;
+                }
+
+                string? Field(string key) =>
+                    root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+                        ? value.GetString() : null;
+
+                var installId = Field("installationId");
+                if (string.IsNullOrWhiteSpace(installId))
+                {
+                    if (!root.TryGetProperty("version", out _))
+                        warnings.Add($"Missing installationId in {file.Name} line {lineOrder}.");
+                    continue;
+                }
+
+                bool complete = root.TryGetProperty("complete", out var cProp) && cProp.ValueKind == JsonValueKind.True;
+                bool isFab = root.TryGetProperty("isFab", out var fabProp) && fabProp.ValueKind == JsonValueKind.True;
+                DateTimeOffset? writtenAt = null;
+                var writtenStr = Field("writtenAt");
+                if (writtenStr != null && DateTimeOffset.TryParse(writtenStr, out var parsedDate))
+                    writtenAt = parsedDate;
+
+                var entry = new JournalEntry(
+                    installId,
+                    Field("itemId"),
+                    Field("namespace"),
+                    Field("artifactId"),
+                    Field("mainArtifactId"),
+                    Field("parentInstallationId"),
+                    Field("platform"),
+                    Field("dir"),
+                    Field("launchExecutable"),
+                    complete,
+                    isFab,
+                    writtenAt,
+                    lineOrder);
+
+                if (!latestById.TryGetValue(installId, out var existing) || IsNewer(entry, existing))
+                    latestById[installId] = entry;
+            }
+            catch (JsonException ex)
+            {
+                warnings.Add($"Cannot parse {file.Name} line {lineOrder}: {ex.Message}");
+            }
+        }
+
+        var entries = latestById.Values
+            .Where(e => !e.IsFab &&
+                string.IsNullOrWhiteSpace(e.ParentInstallationId) &&
+                (string.IsNullOrWhiteSpace(e.MainArtifactId) ||
+                 string.Equals(e.MainArtifactId, e.ArtifactId, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrWhiteSpace(e.Platform) ||
+                 string.Equals(e.Platform, "Windows", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        return new JournalRead(entries, warnings);
+    }
+
+    private static bool IsNewer(JournalEntry candidate, JournalEntry existing)
+    {
+        if (candidate.WrittenAt.HasValue && existing.WrittenAt.HasValue)
+        {
+            var cmp = candidate.WrittenAt.Value.CompareTo(existing.WrittenAt.Value);
+            if (cmp != 0) return cmp > 0;
+        }
+        return candidate.LineOrder > existing.LineOrder;
+    }
+
+    private static IReadOnlyList<string> GetDefaultEglv2Paths()
+    {
+        var paths = new List<string>();
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\EpicGamesLauncher");
+            if (key?.GetValue("AppDataPath") is string appDataPath &&
+                !string.IsNullOrWhiteSpace(appDataPath) &&
+                Path.IsPathFullyQualified(appDataPath))
+            {
+                paths.Add(appDataPath);
+            }
+        }
+        catch { }
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+            paths.Add(Path.Combine(localAppData, "com.epicgames.eglv2"));
+
+        return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private sealed record Manifest(string Id, string Title, string Directory, string Executable,
@@ -295,13 +599,16 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
     /// </summary>
     public static string GetEpicLauncherPath()
     {
-        try
+        foreach (var (root, subKey) in new[]
         {
-            using var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(@"com.epicgames.launcher\shell\open\command");
-            if (key != null)
+            (Microsoft.Win32.Registry.ClassesRoot, @"com.epicgames.launcher\shell\open\command"),
+            (Microsoft.Win32.Registry.CurrentUser, @"Software\Classes\com.epicgames.launcher\shell\open\command")
+        })
+        {
+            try
             {
-                var command = key.GetValue(null) as string;
-                if (!string.IsNullOrWhiteSpace(command))
+                using var key = root.OpenSubKey(subKey);
+                if (key?.GetValue(null) is string command && !string.IsNullOrWhiteSpace(command))
                 {
                     var match = System.Text.RegularExpressions.Regex.Match(command, "\"([^\"]+)\"");
                     if (match.Success && File.Exists(match.Groups[1].Value))
@@ -310,11 +617,13 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
                     }
                 }
             }
+            catch { }
         }
-        catch { }
 
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var defaultPaths = new[]
         {
+            Path.Combine(localAppData, "Epic Games", "Launcher", "EpicGamesLauncher.exe"),
             @"C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             @"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe",
             @"C:\Program Files\Epic Games\Launcher\Portal\Binaries\Win32\EpicGamesLauncher.exe",

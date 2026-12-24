@@ -501,12 +501,12 @@
 
             <Panel IsEnabled="{Binding !IsBusy}">
               <Button Classes="accent"
-                  Content="Use selected match"
+                  Content="Confirm match"
                   Command="{Binding ApplyCommand}"
                   IsEnabled="{Binding CanApply}"
                   MinWidth="148"
-                  ToolTip.Tip="Apply the selected match to this game"
-                  AutomationProperties.Name="Use selected match" />
+                  ToolTip.Tip="Save the selected match and clear the review flag"
+                  AutomationProperties.Name="Confirm match" />
             </Panel>
           </StackPanel>
         </Grid>

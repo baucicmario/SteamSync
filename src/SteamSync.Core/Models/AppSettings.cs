@@ -10,6 +10,7 @@ public class AppSettings
 
     /// <summary>Whether to include uninstalled games with black and white artwork.</summary>
     public bool IncludeUninstalledGames { get; set; }
+    public bool ShowMatchReviewPrompt { get; set; } = true;
 
     /// <summary>Null is an unconfigured profile selection. An empty list means no targets.</summary>
     public List<string>? SelectedProfiles { get; set; }

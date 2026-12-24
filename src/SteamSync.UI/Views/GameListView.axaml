@@ -9,7 +9,8 @@
              x:DataType="vm:GameListViewModel"
              x:CompileBindings="False">
 
-  <Grid RowDefinitions="Auto, *, Auto, Auto, Auto">
+  <Panel>
+  <Grid RowDefinitions="Auto, *, Auto, Auto, Auto" IsEnabled="{Binding !IsReviewPromptVisible}">
 
     <!-- Top Action Bar (Responsive WrapPanel) -->
     <Border Grid.Row="0" Background="#1f1f24" BorderThickness="1" BorderBrush="#2e2e38" CornerRadius="8" Padding="8,6" Margin="0,0,0,12">
@@ -55,8 +56,6 @@
         <!-- Divider -->
         <Border Width="1" Height="22" Background="#383844" Margin="2,4,8,4" VerticalAlignment="Center"/>
 
-        <CheckBox IsChecked="{Binding ReviewOnly}" Margin="2,4,8,4" Content="Needs match review"
-                  ToolTip.Tip="Show only unresolved matches and possible folder moves."/>
         <!-- Maintenance / Danger -->
         <StackPanel Orientation="Horizontal" Spacing="6" Margin="2,4,4,4">
           <Button Command="{Binding ClearDatabaseCommand}" IsVisible="{Binding !ConfirmingClear}" IsEnabled="{Binding !IsBusy}"
@@ -74,7 +73,7 @@
     <Border Grid.Row="1" BorderThickness="1" BorderBrush="#2e2e38" CornerRadius="8" ClipToBounds="True" Background="#18181c">
       <Grid RowDefinitions="Auto, *">
         <!-- Column Headers -->
-        <Grid Grid.Row="0" ColumnDefinitions="44, 90, *, 65, 65, 44, 100, 146" Background="#222228" Height="36">
+        <Grid Grid.Row="0" ColumnDefinitions="36, 78, *, 84, 60, 55, 34, 88, 140" Background="#222228" Height="36">
           <Button Grid.Column="0" Command="{Binding SortCommand}" CommandParameter="Selected" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
             <TextBlock Text="✓" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
@@ -84,28 +83,39 @@
           <Button Grid.Column="2" Command="{Binding SortCommand}" CommandParameter="Title" Background="Transparent" Padding="8,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
             <TextBlock Text="Title" VerticalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
-          <Button Grid.Column="3" Command="{Binding SortCommand}" CommandParameter="Installed" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
+          <Button Grid.Column="3" Command="{Binding SortCommand}" CommandParameter="NeedsMatchReview"
+                  Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                  BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center"
+                  ToolTip.Tip="Sort by match review status" AutomationProperties.Name="Needs match review">
+            <TextBlock Text="{Binding ReviewHeader}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="82" VerticalAlignment="Center" Foreground="#fbbf24" FontSize="11.5" FontWeight="SemiBold"/>
+          </Button>
+          <Button Grid.Column="4" Command="{Binding SortCommand}" CommandParameter="Installed" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
             <TextBlock Text="Installed" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
-          <Button Grid.Column="4" Command="{Binding SortCommand}" CommandParameter="Artwork" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
+          <Button Grid.Column="5" Command="{Binding SortCommand}" CommandParameter="Artwork" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center">
             <TextBlock Text="Artwork" ToolTip.Tip="All artwork present across selected profiles at last sync" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
-          <Button Grid.Column="5" Command="{Binding SortCommand}" CommandParameter="VR" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center" ToolTip.Tip="Include in Steam VR Library">
+          <Button Grid.Column="6" Command="{Binding SortCommand}" CommandParameter="VR" Background="Transparent" Padding="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Center" ToolTip.Tip="Include in Steam VR Library">
             <TextBlock Text="VR" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
-          <Button Grid.Column="6" Command="{Binding SortCommand}" CommandParameter="AppID" Background="Transparent" Padding="8,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
+          <Button Grid.Column="7" Command="{Binding SortCommand}" CommandParameter="AppID" Background="Transparent" Padding="4,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" BorderThickness="0" CornerRadius="0" HorizontalContentAlignment="Left">
             <TextBlock Text="Steam AppID" VerticalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
           </Button>
-          <Border Grid.Column="7" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-            <TextBlock Text="Action" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
-          </Border>
+          <TextBlock Grid.Column="8" Text="Actions" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#9494a0" FontSize="12" FontWeight="SemiBold"/>
         </Grid>
 
         <!-- Game Items -->
-        <ListBox Grid.Row="1" ItemsSource="{Binding Games}" Background="Transparent">
+        <ListBox x:Name="GameRows" Grid.Row="1" ItemsSource="{Binding Games}" Background="Transparent">
+          <ListBox.Styles>
+            <Style Selector="ListBoxItem">
+              <Setter Property="Padding" Value="0,3"/>
+              <Setter Property="Margin" Value="0"/>
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+          </ListBox.Styles>
           <ListBox.ItemTemplate>
             <DataTemplate>
-              <Grid IsEnabled="{Binding !$parent[UserControl].DataContext.IsBusy}" ColumnDefinitions="44, 90, *, 65, 65, 44, 100, 146" Margin="0,2" Background="Transparent">
+              <Grid IsEnabled="{Binding !$parent[UserControl].DataContext.IsBusy}" ColumnDefinitions="36, 78, *, 84, 60, 55, 34, 88, 140" Margin="0,2" Background="Transparent">
                 <Grid.ContextMenu>
                   <ContextMenu>
                     <MenuItem Header="✏️ Edit Game Details..."
@@ -132,16 +142,15 @@
                 <Border Grid.Column="1" Background="#26262e" CornerRadius="4" Padding="6,2" Margin="4,0" HorizontalAlignment="Left" VerticalAlignment="Center">
                   <TextBlock Text="{Binding Platform}" Foreground="#b4b4c2" FontSize="11" FontWeight="Medium"/>
                 </Border>
-                <DockPanel Grid.Column="2">
-                  <TextBlock DockPanel.Dock="Right" Text="⚠" ToolTip.Tip="Check match or possible folder move" IsVisible="{Binding NeedsMatchReview}" Foreground="#fbbf24" VerticalAlignment="Center"/>
-                  <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Title}" VerticalAlignment="Center" Margin="8,0" FontSize="13" Foreground="#f4f4f6" TextTrimming="CharacterEllipsis"/>
-                </DockPanel>
-                <TextBlock Grid.Column="3" Text="{Binding IsInstalled}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
-                <TextBlock Grid.Column="4" Text="{Binding ArtworkCached}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
-                <CheckBox Grid.Column="5" IsChecked="{Binding IsVR}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="6" Text="{Binding SteamAppId}" VerticalAlignment="Center" Margin="8,0" Foreground="#60a5fa" FontSize="12" FontFamily="Consolas, monospace"/>
+                <TextBlock Grid.Column="2" Text="{Binding Title}" ToolTip.Tip="{Binding Title}" VerticalAlignment="Center" Margin="8,0" FontSize="13" Foreground="#f4f4f6" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Grid.Column="3" Text="⚠" ToolTip.Tip="Check match or possible folder move" IsVisible="{Binding NeedsMatchReview}"
+                           AutomationProperties.Name="Needs match review" Foreground="#fbbf24" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                <TextBlock Grid.Column="4" Text="{Binding IsInstalled}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
+                <TextBlock Grid.Column="5" Text="{Binding ArtworkCached}" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="#4ade80" FontSize="12"/>
+                <CheckBox Grid.Column="6" IsChecked="{Binding IsVR}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="7" Text="{Binding SteamAppId}" VerticalAlignment="Center" Margin="8,0" Foreground="#60a5fa" FontSize="12" FontFamily="Consolas, monospace"/>
 
-                <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <StackPanel Grid.Column="8" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                   <Button Command="{Binding $parent[UserControl].DataContext.FixMatchCommand}"
                           CommandParameter="{Binding}" Content="Fix Match" FontSize="11" Padding="8,4"
                           ToolTip.Tip="Search SteamGridDB, preview covers or reset the match."/>
@@ -208,4 +217,22 @@
     </Border>
 
   </Grid>
+  <Border IsVisible="{Binding IsReviewPromptVisible}" Background="#9909090d" CornerRadius="8">
+    <Border MaxWidth="420" Margin="16" Padding="24" Background="#22222a" CornerRadius="12"
+            BorderBrush="#41414d" BorderThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <StackPanel Spacing="12">
+        <TextBlock Text="Some games need a match review" Foreground="#f4f4f6" FontSize="19"
+                   FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="SteamSync couldn’t confidently match every game. Where possible, it used the first suggestion. Use Fix Match to confirm or change it."
+                   TextWrapping="Wrap" Foreground="#c8c8d4" FontSize="14" LineHeight="21"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,6,0,0">
+          <Button Content="Don't show this again" Command="{Binding DisableReviewPromptCommand}"
+                  IsEnabled="{Binding !IsBusy}" Padding="12,8" CornerRadius="6"/>
+          <Button Content="Show me" Command="{Binding ShowMatchesForReviewCommand}" Click="ScrollToFirstGame"
+                  Classes="accent" Padding="18,8" CornerRadius="6" FontWeight="SemiBold"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Border>
+  </Panel>
 </UserControl>

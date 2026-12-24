@@ -74,8 +74,9 @@ public sealed class SettingsStore
     {
         var next = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.SerializeToUtf8Bytes(Current, Options), Options)!;
         change(next);
-        if (LoadError != null && next.IncludeUninstalledGames != Current.IncludeUninstalledGames)
-            throw new InvalidOperationException("Repair and save Settings before changing library visibility.");
+        if (LoadError != null && (next.IncludeUninstalledGames != Current.IncludeUninstalledGames ||
+            next.ShowMatchReviewPrompt != Current.ShowMatchReviewPrompt))
+            throw new InvalidOperationException("Repair and save Settings before changing library preferences.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(Validate(next), Options);
         var revision = Revision(bytes);
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);

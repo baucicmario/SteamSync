@@ -57,19 +57,21 @@ public partial class GameListViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isSyncingPlatformVisible;
 
-    [ObservableProperty]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ReviewHeader))]
     private string _currentSortColumn = string.Empty;
 
-    [ObservableProperty]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ReviewHeader))]
     private bool _isSortAscending = true;
 
     [ObservableProperty]
     private bool _includeUninstalledGames;
 
-    [ObservableProperty]
-    private bool _reviewOnly;
+    private const string ReviewSort = nameof(DetectedGame.NeedsMatchReview);
+    public string ReviewHeader => "Needs match review" +
+        (CurrentSortColumn != ReviewSort ? "" : IsSortAscending ? " ↓" : " ↑");
 
-    partial void OnReviewOnlyChanged(bool value) => Filter();
+    [ObservableProperty]
+    private bool _isReviewPromptVisible;
 
     public SyncLogger Logger => _logger;
 
@@ -94,19 +96,41 @@ public partial class GameListViewModel : ViewModelBase
         }
     }
 
-    private void Display(List<DetectedGame> games)
+    private void Display(List<DetectedGame> games, bool promptForReview = false)
     {
         foreach (var old in _all) old.PropertyChanged -= GameChanged;
         _all = games;
         foreach (var game in _all) game.PropertyChanged += GameChanged;
         Filter();
+        IsReviewPromptVisible = promptForReview && _settings.Current.ShowMatchReviewPrompt &&
+            Games.Any(g => g.NeedsMatchReview);
     }
 
     private void Filter()
     {
         Games = new ObservableCollection<DetectedGame>(_all.Where(g =>
-            (g.IsInstalled || IncludeUninstalledGames && g.IsOwned) && (!ReviewOnly || g.NeedsMatchReview)));
+            g.IsInstalled || IncludeUninstalledGames && g.IsOwned));
         ApplySort();
+    }
+
+    [RelayCommand]
+    private void ShowMatchesForReview()
+    {
+        IsReviewPromptVisible = false;
+        CurrentSortColumn = ReviewSort;
+        IsSortAscending = true;
+        ApplySort();
+    }
+
+    [RelayCommand]
+    private async Task DisableReviewPromptAsync()
+    {
+        IsReviewPromptVisible = false;
+        await RunAsync("Saving reminder preference…", async ct =>
+        {
+            await Task.Run(() => _settings.Save(s => s.ShowMatchReviewPrompt = false), ct);
+            StatusMessage = "Match reminders are off. You can turn them back on in Settings.";
+        });
     }
 
     private void GameChanged(object? sender, PropertyChangedEventArgs args)
@@ -203,7 +227,7 @@ public partial class GameListViewModel : ViewModelBase
 
     public Task LoadAsync() => RunAsync("Loading library…", async ct =>
     {
-        Display(await Task.Run(_workflow.Load, ct));
+        Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
         StatusMessage = _settings.LoadError ?? (_settings.Current.SelectedProfiles is { Count: > 0 }
             ? $"Loaded {Games.Count} games." : "Choose Steam profiles in Settings before syncing.");
     });
@@ -226,7 +250,7 @@ public partial class GameListViewModel : ViewModelBase
         SyncProgress = 50;
         StatusMessage = $"Loaded {Games.Count} games. Checking matches and VR…";
         var failures = await Task.Run(() => _workflow.EnrichAsync(settings, ct), ct);
-        Display(await Task.Run(_workflow.Load, ct));
+        Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
         StatusMessage = failures == 0 ? $"Detection complete. {Games.Count} games."
             : $"Loaded {Games.Count} games. {failures} metadata requests failed. Check Logs.";
     });
@@ -247,7 +271,7 @@ public partial class GameListViewModel : ViewModelBase
             SyncProgress = Math.Min(90, SyncProgress + 30);
         });
         var result = await Task.Run(() => _workflow.SyncAsync(settings, force, ct, progress), ct);
-        Display(await Task.Run(_workflow.Load, ct));
+        Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
         StatusMessage = result.HasErrors ? result.Errors[0] :
             $"Added {result.ShortcutsAdded}, updated {result.ShortcutsUpdated}. " +
             (result.Messages.Count == 0 ? "Sync complete." : $"{result.Messages.Count} warnings. Check Logs.");
@@ -294,6 +318,9 @@ public partial class GameListViewModel : ViewModelBase
 
         switch (CurrentSortColumn)
         {
+            case ReviewSort:
+                sorted = Games.OrderByDescending(g => g.NeedsMatchReview == IsSortAscending).ThenBy(g => g.Title);
+                break;
             case "Platform":
                 sorted = IsSortAscending ? Games.OrderBy(g => g.Platform).ThenBy(g => g.Title) : Games.OrderByDescending(g => g.Platform).ThenBy(g => g.Title);
                 break;
@@ -372,7 +399,6 @@ public partial class GameListViewModel : ViewModelBase
             var dialog = new Views.FixMatchWindow { DataContext = vm };
             vm.RequestClose += result => dialog.Close(result);
             if (game.IsInstalled && game.ExePath != null) _ = vm.LoadEvidenceAsync(game.ExePath);
-            if (!string.IsNullOrWhiteSpace(_settings.Current.SteamGridDbApiKey)) _ = vm.LoadCurrentAsync();
             if (!await dialog.ShowDialog<bool>(desktop.MainWindow)) return;
 
             await RunAsync("Saving match…", async ct =>
@@ -384,7 +410,7 @@ public partial class GameListViewModel : ViewModelBase
                 await Task.Run(() => _workflow.ChangeMatch(id, platform, source, choice), ct);
                 Display(await Task.Run(_workflow.Load));
                 StatusMessage = choice.HasValue
-                    ? $"Saved Grid #{choice} for {game.Title}. Sync to update managed artwork."
+                    ? $"Confirmed Grid #{choice} for {game.Title}. Sync to update managed artwork."
                     : $"Reset {game.Title}. The next detection or sync will retry automatic matching.";
             });
         }

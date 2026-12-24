@@ -102,7 +102,7 @@ public partial class DetectedGame : ObservableObject
         if (id != ManualMatchId || id != SteamGridDbId) ArtworkCached = false;
         ManualMatchId = SteamGridDbId = id;
         MatchChecked = id.HasValue;
-        NeedsMatchReview = false;
+        if (id.HasValue) NeedsMatchReview = false;
     }
 
     public override string ToString() => $"[{Platform}] {Title} (Installed={IsInstalled})";

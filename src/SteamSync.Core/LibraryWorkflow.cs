@@ -105,10 +105,11 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         MediaRowsSaved += new GameRepository(db).SaveMediaResults(changed);
     }
 
-    private async Task EnrichAndSaveAsync(MediaService media, List<DetectedGame> games, CancellationToken ct)
+    private async Task EnrichAndSaveAsync(MediaService media, List<DetectedGame> games, CancellationToken ct,
+        bool retryUnmatched = false)
     {
         var before = games.Select(MediaState.From).ToArray();
-        try { await media.EnrichAsync(games, ct); }
+        try { await media.EnrichAsync(games, ct, retryUnmatched); }
         finally { SaveChanges(games, before); }
     }
 
@@ -117,7 +118,8 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         var games = Load().Where(g => Eligible(g, settings)).ToList();
         using var media = CreateMediaService(settings);
         MediaRowsSaved = 0;
-        await EnrichAndSaveAsync(media, games, ct);
+        // Detection can revisit older unresolved ties. Warm sync keeps negative results cached.
+        await EnrichAndSaveAsync(media, games, ct, retryUnmatched: true);
         logger.Log("Enrichment", $"{games.Count} eligible, {media.Statistics}, saved rows {MediaRowsSaved}.");
         return media.Failures;
     }

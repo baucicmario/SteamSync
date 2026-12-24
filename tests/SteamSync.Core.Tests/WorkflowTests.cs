@@ -226,14 +226,14 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
-    public async Task FixMatchDoesNotChooseATieOrChangeAnotherEditionAndCanReset()
+    public async Task FixMatchOpensWithOptionsCanCorrectAnEditionAndResetWithoutChangingAnother()
     {
         static DetectedGame Edition(string id, bool installed = false) => new()
         {
             Title = "Most Wanted", SourceId = id, Platform = "GOG", IsOwned = true, IsInstalled = installed,
             ExePath = installed ? $@"C:\Games\{id}\play.exe" : "explorer.exe",
             LaunchArguments = installed ? "-play" : $"goggalaxy://openGameView/{id}",
-            NeedsMatchReview = true, MatchChecked = true, ManualVR = false
+            NeedsMatchReview = true, MatchChecked = true, ManualVR = false, StoreChecked = true
         };
         var settings = Settings(1);
         using var handler = new MatchHandler();
@@ -244,27 +244,33 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
         using (var db = library.OpenDatabase()) new GameRepository(db).UpsertMany([older, newer]);
         var store = new SettingsStore(Path.Combine(Root, "settings.json"));
         store.Save(s => s.IncludeUninstalledGames = true);
-        var list = new GameListViewModel(store, Root, _log) { ReviewOnly = true };
+        var list = new GameListViewModel(store, Root, _log);
         await list.LoadAsync();
-        Assert.Equal(older.SourceId, Assert.Single(list.Games).SourceId);
+        Assert.True(list.IsReviewPromptVisible);
+        list.ShowMatchesForReviewCommand.Execute(null);
+        Assert.Equal(2, list.Games.Count);
+        Assert.Equal(older.SourceId, list.Games[0].SourceId);
         await using (var vm = new FixMatchViewModel(older, library.CreateMediaService(settings)))
         {
             bool? accepted = null;
             vm.RequestClose += saved => accepted = saved;
-            await vm.SearchCommand.ExecuteAsync(null);
-            Assert.Null(vm.Selected);
-            Assert.False(vm.CanApply);
+            await vm.OpenAsync();
+            Assert.Equal(2, vm.Candidates.Count);
+            Assert.Equal(201, vm.Selected?.Id);
+            Assert.True(vm.CanApply);
             vm.Selected = vm.Candidates.Single(c => c.Year == 2005);
             vm.CancelCommand.Execute(null);
             Assert.False(accepted);
             Assert.Null(older.ManualMatchId);
+            Assert.True(library.Load().Single(g => g.Id == older.Id).NeedsMatchReview);
             vm.ApplyCommand.Execute(null);
             Assert.True(accepted);
             Assert.Equal(202, vm.Choice);
             library.ChangeMatch(older.Id, older.SourcePlatform, older.SourceId, vm.Choice);
         }
         await list.LoadAsync();
-        Assert.Empty(list.Games);
+        Assert.Equal(2, list.Games.Count);
+        Assert.False(list.IsReviewPromptVisible);
         var reopened = new LibraryWorkflow(Root, _log, handler, new ClosedSteam());
         using (var db = reopened.OpenDatabase())
             new GameRepository(db).Reconcile([Edition("2012"), Edition("2005", true)], ["GOG"]);
@@ -278,6 +284,9 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
         await using (var vm = new FixMatchViewModel(saved, reopened.CreateMediaService(settings)))
         {
             Assert.Contains("#202", vm.CurrentMatch);
+            await vm.OpenAsync();
+            Assert.Equal(202, vm.Selected?.Id);
+            Assert.Equal(2, vm.Candidates.Count);
             vm.ResetCommand.Execute(null);
             reopened.ChangeMatch(saved.Id, saved.SourcePlatform, saved.SourceId, vm.Choice);
         }
@@ -285,10 +294,109 @@ public sealed class WorkflowTests(ITestOutputHelper output) : IDisposable
         Assert.Null(reset.ManualMatchId);
         Assert.False(reset.MatchChecked);
         await reopened.EnrichAsync(settings, default);
-        Assert.True(reopened.Load().Single(g => g.Id == older.Id).NeedsMatchReview);
+        var suggestion = reopened.Load().Single(g => g.Id == older.Id);
+        Assert.True(suggestion.NeedsMatchReview);
+        Assert.Equal(201, suggestion.SteamGridDbId);
+        Assert.Null(suggestion.ManualMatchId);
         var other = reopened.Load().Single(g => g.Id == newer.Id);
         Assert.Equal(201, other.ManualMatchId);
         Assert.Equal(newer.LaunchArguments, other.LaunchArguments);
         Assert.Equal(newer.SteamAppId, other.SteamAppId);
+    }
+
+    [Fact]
+    public async Task ExistingUnresolvedRowsGetASuggestionUntilThatSameMatchIsConfirmed()
+    {
+        var settings = Settings(1);
+        using var handler = new MatchHandler();
+        var library = new LibraryWorkflow(Root, _log, handler, new ClosedSteam());
+        var game = new DetectedGame
+        {
+            Title = "Most Wanted", Platform = "GOG", SourceId = "review", IsInstalled = true,
+            NeedsMatchReview = true, MatchChecked = true, StoreChecked = true
+        };
+        using (var db = library.OpenDatabase()) new GameRepository(db).Upsert(game);
+        Assert.Equal(0, await library.EnrichAsync(settings, default));
+        var provisional = Assert.Single(library.Load());
+        Assert.Equal(201, provisional.SteamGridDbId);
+        Assert.Null(provisional.ManualMatchId);
+        Assert.True(provisional.NeedsMatchReview);
+        await library.EnrichAsync(settings, default);
+        Assert.Equal(0, library.MediaRowsSaved);
+        Assert.True(Assert.Single(library.Load()).NeedsMatchReview);
+        await using var vm = new FixMatchViewModel(provisional, library.CreateMediaService(settings));
+        await vm.OpenAsync();
+        Assert.Equal(201, vm.Selected?.Id);
+        vm.ApplyCommand.Execute(null);
+        library.ChangeMatch(game.Id, game.SourcePlatform, game.SourceId, vm.Choice);
+        var saved = Assert.Single(library.Load());
+        Assert.Equal(201, saved.ManualMatchId);
+        Assert.False(saved.NeedsMatchReview);
+        Assert.Equal(game.SteamAppId, saved.SteamAppId);
+    }
+
+    [Fact]
+    public async Task ReviewHeaderReversesAndShowMeAlwaysPutsPendingRowsFirstWithoutFiltering()
+    {
+        var store = new SettingsStore(Path.Combine(Root, "settings.json"));
+        var library = new LibraryWorkflow(Root, _log);
+        static DetectedGame Row(string name, bool review) => new()
+        {
+            SourceId = name, Title = name, Platform = "GOG", IsInstalled = true, NeedsMatchReview = review
+        };
+        using (var db = library.OpenDatabase())
+            new GameRepository(db).UpsertMany([Row("Zulu", true), Row("Alpha", false), Row("Bravo", true)]);
+        var list = new GameListViewModel(store, Root, _log);
+        await list.LoadAsync();
+        Assert.True(list.IsReviewPromptVisible);
+        list.ShowMatchesForReviewCommand.Execute(null);
+        Assert.False(list.IsReviewPromptVisible);
+        Assert.Equal("NeedsMatchReview", list.CurrentSortColumn);
+        Assert.Equal(["Bravo", "Zulu", "Alpha"], list.Games.Select(g => g.Title));
+        list.SortCommand.Execute("NeedsMatchReview");
+        Assert.Equal(["Alpha", "Bravo", "Zulu"], list.Games.Select(g => g.Title));
+        await list.LoadAsync();
+        list.ShowMatchesForReviewCommand.Execute(null);
+        Assert.Equal(["Bravo", "Zulu", "Alpha"], list.Games.Select(g => g.Title));
+        list.SortCommand.Execute("Title");
+        Assert.Equal(["Alpha", "Bravo", "Zulu"], list.Games.Select(g => g.Title));
+        list.SortCommand.Execute("NeedsMatchReview");
+        Assert.Equal(["Bravo", "Zulu", "Alpha"], list.Games.Select(g => g.Title));
+    }
+
+    [Fact]
+    public async Task ReviewReminderOptOutSurvivesRestartAndOtherSettingsSavesUntilReenabled()
+    {
+        var path = Path.Combine(Root, "settings.json");
+        File.WriteAllText(path, "{}");
+        var store = new SettingsStore(path);
+        var settings = new SettingsViewModel(store);
+        Assert.True(settings.ShowMatchReviewPrompt);
+        var list = new GameListViewModel(store, Root, _log);
+        await list.LoadAsync();
+        Assert.False(list.IsReviewPromptVisible);
+        using (var db = new LibraryWorkflow(Root, _log).OpenDatabase())
+            new GameRepository(db).Upsert(new DetectedGame
+            {
+                SourceId = "pending", Platform = "GOG", Title = "Pending", IsInstalled = true, NeedsMatchReview = true
+            });
+        await list.LoadAsync();
+        Assert.True(list.IsReviewPromptVisible);
+        await list.DisableReviewPromptCommand.ExecuteAsync(null);
+        Assert.False(list.IsReviewPromptVisible);
+        Assert.False(settings.ShowMatchReviewPrompt);
+        settings.DetectEpic = false;
+        settings.SaveSettingsCommand.Execute(null);
+        var reopened = new SettingsStore(path);
+        Assert.False(reopened.Current.ShowMatchReviewPrompt);
+        var next = new GameListViewModel(reopened, Root, _log);
+        await next.LoadAsync();
+        Assert.False(next.IsReviewPromptVisible);
+        Assert.True(Assert.Single(next.Games).NeedsMatchReview);
+        var preferences = new SettingsViewModel(reopened) { ShowMatchReviewPrompt = true };
+        preferences.SaveSettingsCommand.Execute(null);
+        await next.LoadAsync();
+        Assert.True(next.IsReviewPromptVisible);
+        Assert.True(new SettingsStore(path).Current.ShowMatchReviewPrompt);
     }
 }

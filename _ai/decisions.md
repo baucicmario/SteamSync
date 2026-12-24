@@ -36,6 +36,9 @@
 ### DEC-008 — Antigravity delegation
 - **Owner direction.** Use [Antigravity](workflows/session.md#antigravity) selectively for net token savings or meaningful independent review. The primary verifies results and remains accountable.
 
+### DEC-009 — Provisional Grid matches
+- **2026-12-24 · Owner approved.** Use the first matching suggestion for uncertain artwork, retaining `NeedsMatchReview` until confirmation. Keep manual and Store identities separate. The optional `ShowMatchReviewPrompt` setting defaults to true. See [Fix Match](../docs/01-BIG-PICTURE.md#fix-match).
+
 ## OBSERVED — Existing Product Architecture Choices
 
 - **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.
