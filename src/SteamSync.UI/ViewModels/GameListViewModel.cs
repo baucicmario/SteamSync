@@ -203,6 +203,8 @@ public partial class GameListViewModel : ViewModelBase
     public async Task ShutdownAsync()
     {
         _closing = true;
+        _monitor?.Dispose();
+        _monitor = null;
         _schedule?.Cancel();
         _active?.Cancel();
         await _loop;
@@ -271,11 +273,18 @@ public partial class GameListViewModel : ViewModelBase
         var local = await Task.Run(() => _workflow.DiscoverAsync(settings, full, progress, ct), ct);
         Display(local);
         SyncProgress = 50;
-        StatusMessage = $"Loaded {Games.Count} games. Checking matches and VR…";
+        var live = await Task.Run(() => _workflow.TryAddDetectedAsync(settings, ct), ct);
+        if (live != null) _waitingForExit = true;
+        StatusMessage = (live ?? $"Loaded {Games.Count} games.") + " Checking matches and VR…";
         var failures = await Task.Run(() => _workflow.EnrichAsync(settings, ct), ct);
+        var artwork = await Task.Run(() => _workflow.SyncLiveArtworkAsync(settings, ct, enrich: false), ct);
         Display(await Task.Run(_workflow.Load, ct), promptForReview: true);
-        StatusMessage = failures == 0 ? $"Detection complete. {Games.Count} games."
-            : $"Loaded {Games.Count} games. {failures} metadata requests failed. Check Logs.";
+        var metadata = failures == 0 ? "" : $" {failures} metadata requests failed. Check Logs.";
+        var artworkNote = artwork == null ? "" : $" {artwork}";
+        StatusMessage = live != null
+            ? $"{live}{artworkNote}{metadata}"
+            : failures == 0 ? $"Detection complete. {Games.Count} games.{artworkNote}"
+                : $"Loaded {Games.Count} games.{artworkNote}{metadata}";
     });
 
     [RelayCommand]
@@ -317,11 +326,14 @@ public partial class GameListViewModel : ViewModelBase
         _waitingForExit = result.ShortcutsDeferred;
         if (_waitingForExit)
         {
+            var shortcut = !string.IsNullOrWhiteSpace(result.LiveShortcutMessage)
+                ? result.LiveShortcutMessage
+                : settings.UseLiveArtwork ? ""
+                : settings.AutoSyncEnabled ? "Shortcuts pending until exit." : "Sync again after exit.";
             StatusMessage = result.HasErrors ? result.Errors[0] :
-                $"Steam open. {_workflow.GridWrites} artwork files updated. " +
+                ((shortcut.Length == 0 ? "Steam open." : shortcut) + $" {_workflow.GridWrites} artwork files updated. " +
                 (_workflow.LiveArtworkAccepted > 0 ? $"Steam accepted {_workflow.LiveArtworkAccepted} live updates. " : "Steam may cache images. ") +
-                (_workflow.LiveArtworkPending > 0 ? $"{_workflow.LiveArtworkPending} pending repaint. " : "") +
-                (settings.AutoSyncEnabled ? "Shortcuts pending until exit." : "Sync again after exit.");
+                (_workflow.LiveArtworkPending > 0 ? $"{_workflow.LiveArtworkPending} pending repaint." : "")).TrimEnd();
             return;
         }
         if (!result.HasErrors)

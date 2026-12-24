@@ -17,9 +17,22 @@ public partial class MainViewModel : ViewModelBase
 
     public SettingsViewModel Settings => _settingsViewModel;
 
+    private bool _started;
+    public void SyncNow() => _gameListViewModel.TraySync();
+    public void PauseMonitoring(bool paused) => _gameListViewModel.PauseMonitoring(paused);
+    public void ReportTrayError(System.Exception ex) =>
+        _gameListViewModel.Logger.LogError("Tray", "Tray unavailable. Closing will exit.", ex);
+
     public void StartAutomation()
     {
+        if (_started) return;
+        _started = true;
         Settings.Saved += _gameListViewModel.ConfigureAutomation;
+        Settings.WatchChanged += enabled =>
+        {
+            _gameListViewModel.WatchChanges = enabled;
+            _gameListViewModel.ConfigureAutomation();
+        };
         _gameListViewModel.ConfigureAutomation();
     }
 

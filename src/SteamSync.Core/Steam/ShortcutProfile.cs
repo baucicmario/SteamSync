@@ -7,7 +7,7 @@ using static SteamSync.Core.Steam.SteamInjectorService;
 namespace SteamSync.Core.Steam;
 
 /// <summary>One read/merge/write transaction for a single Steam profile.</summary>
-internal sealed class ShortcutProfile(string path, Action<string, string, string>? replace = null)
+internal sealed partial class ShortcutProfile(string path, Action<string, string, string>? replace = null)
 {
     internal sealed class Changes
     {
@@ -33,9 +33,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
     private Dictionary<uint, Entry> _entries = [];
     private bool _stateChanged;
 
-    public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam,
-        CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null,
-        SteamOwnership.Library? library = null)
+    private T WithProfileLock<T>(Func<T> operation)
     {
         // Serialize cooperating instances without creating lock files on every warm sync.
         string key = Fingerprint(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
@@ -46,18 +44,35 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         }
         catch (AbandonedMutexException) { /* Acquired. Recover the previous transaction below. */ }
 
-        try
+        try { return operation(); }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam,
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null,
+        SteamOwnership.Library? library = null) => WithProfileLock(() =>
         {
             var before = ShortcutsVdfWriter.ReadExisting(path);
             if (before == null && (File.Exists(path + ".bak") || File.Exists(_state)))
                 throw new IOException("Missing shortcuts.vdf. Inspect and restore your backup before syncing.");
             var shortcuts = before == null ? [] : ShortcutsVdfParser.Parse(before);
             _entries = Recover(before);
+            var liveState = ReadLive();
+            bool liveChanged = false;
+            if (liveState.Adds.Count != 0 || liveState.Removes.Count != 0)
+            {
+                if (steam.IsRunning()) throw new IOException("Steam is still saving live shortcuts.");
+                liveChanged = ReconcileLive(liveState, shortcuts);
+            }
             Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled, library);
             token.ThrowIfCancellationRequested();
 
             var changed = _changes.Added != 0 || _changes.Updated != 0 || _changes.Removed != 0;
-            if (!changed && !_stateChanged) return _changes;
+            if (!changed && !_stateChanged)
+            {
+                if (liveChanged) SaveLive(liveState);
+                return _changes;
+            }
             var after = changed ? ShortcutsVdfWriter.Serialize(shortcuts) : before;
             changed = after != null && !after.AsSpan().SequenceEqual(before);
             if (changed && steam.IsRunning())
@@ -91,11 +106,10 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                 throw;
             }
             File.Move(_pending, _state, overwrite: true);
+            if (liveChanged) SaveLive(liveState);
             _changes.Written = changed;
             return _changes;
-        }
-        finally { mutex.ReleaseMutex(); }
-    }
+        });
 
     private static string Fingerprint(byte[]? bytes) =>
         bytes == null ? "missing" : Convert.ToHexString(SHA256.HashData(bytes));
@@ -124,9 +138,20 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         var ids = new Dictionary<uint, uint>();
         if (ShortcutsVdfWriter.ReadExisting(_pending) != null)
             throw new IOException("Pending shortcut recovery. Retry after Steam exits.");
-        var entries = ReadJournal(_state)?.Entries;
-        if (entries == null || ShortcutsVdfWriter.ReadExisting(path) is not { } bytes) return ids;
+        var entries = ReadJournal(_state)?.Entries ?? [];
+        if (ShortcutsVdfWriter.ReadExisting(path) is not { } bytes) return ids;
         var shortcuts = ShortcutsVdfParser.Parse(bytes).ToLookup(s => s.AppId);
+        var liveState = ReadLive();
+        var removedIds = RemovedIds(liveState);
+        foreach (var removed in removedIds) entries.Remove(removed);
+        var liveIds = new HashSet<uint>();
+        foreach (var record in liveState.Adds)
+            if (record.Actual is uint id && !entries.ContainsKey(id) && shortcuts[id].Count() == 1 &&
+                Matches(shortcuts[id].First(), record.Target))
+            {
+                entries.Add(id, record.Target);
+                liveIds.Add(id);
+            }
         var sources = PresentSources(entries, shortcuts);
         foreach (var group in selected.GroupBy(g => g.SteamAppId))
         {
@@ -138,7 +163,8 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
             if (matches.Count() != 1) continue;
             var actual = matches.First();
             if (actual != 0 && shortcuts[actual].Count() == 1 &&
-                shortcuts[actual].First() is { IsManagedBySteamSync: true, IsHidden: false })
+                shortcuts[actual].First() is { IsHidden: false } sc &&
+                (sc.IsManagedBySteamSync || liveIds.Contains(actual)))
                 ids.Add(group.Key, actual);
         }
         return ids;
@@ -193,6 +219,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
 
             var platform = string.IsNullOrEmpty(game.SourcePlatform) ? game.Platform : game.SourcePlatform;
             var source = string.IsNullOrEmpty(game.SourceId) ? null : platform + ":" + game.SourceId;
+            if (source != null && _blockedLive.Contains(source)) continue;
             uint requested = id;
             if (source != null && known.Contains(source))
             {
@@ -240,7 +267,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                 continue;
             }
 
-            if (existing != null && !game.IsSelected)
+            if (existing != null && (!game.IsSelected || IsDisappearedCustom(game, platform)))
             {
                 if (existing.IsManagedBySteamSync && previous?.Source != null &&
                     string.Equals(previous.Source, source, StringComparison.OrdinalIgnoreCase) &&
@@ -248,6 +275,7 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
                     Remove(shortcuts, existing, id);
                 continue;
             }
+            if (existing == null && IsDisappearedCustom(game, platform)) continue;
 
             if (game.IsSelected && library?.Contains(game) == true)
             {
@@ -351,14 +379,19 @@ internal sealed class ShortcutProfile(string path, Action<string, string, string
         _changes.Updated++;
     }
 
+    private static Entry Desired(DetectedGame game, string? source)
+    {
+        string exe = game.ExePath!.Trim('"');
+        var directory = string.IsNullOrWhiteSpace(game.StartDir) ? Path.GetDirectoryName(exe) : game.StartDir;
+        return new Entry(source, false, game.Title, $"\"{exe}\"",
+            $"\"{directory?.Trim('"')}\"",
+            game.LaunchArguments ?? "", (game.ManualVR ?? game.IsVR) ? 1u : 0u);
+    }
+
     private bool Apply(SteamShortcut sc, DetectedGame game, string? source, Entry? old, bool added)
     {
         bool changed = false;
-        string exe = game.ExePath!.Trim('"');
-        var directory = string.IsNullOrWhiteSpace(game.StartDir) ? Path.GetDirectoryName(exe) : game.StartDir;
-        var desired = new Entry(source ?? old?.Source, false, game.Title, $"\"{exe}\"",
-            $"\"{directory?.Trim('"')}\"",
-            game.LaunchArguments ?? "", (game.ManualVR ?? game.IsVR) ? 1u : 0u);
+        var desired = Desired(game, source ?? old?.Source);
         var status = game.IsInstalled ? InstalledTag : game.IsInstalling ? "Installing" : UninstalledTag;
         bool transition = sc.Tags.Any(t => t is InstalledTag or UninstalledTag or "Installing" && t != status);
 

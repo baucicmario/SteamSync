@@ -206,7 +206,7 @@
             <TextBlock Text="{Binding CurrentSyncPlatform, StringFormat='Syncing: {0}'}"
                        Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
           </Border>
-          <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" Foreground="#c8c8d2" FontSize="12" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding StatusMessage}" ToolTip.Tip="{Binding StatusMessage}" VerticalAlignment="Center" Foreground="#c8c8d2" FontSize="12" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
 
         <!-- Log action buttons -->

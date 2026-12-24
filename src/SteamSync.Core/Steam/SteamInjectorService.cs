@@ -144,6 +144,7 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
 
 public sealed class SyncResult
 {
+    public string? LiveShortcutMessage { get; internal set; }
     public bool ShortcutsDeferred { get; internal set; }
     public int ShortcutsAdded { get; internal set; }
     public int ShortcutsUpdated { get; internal set; }

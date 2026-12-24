@@ -29,9 +29,17 @@
 
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">
+          <TextBlock Text="Background activity" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
+          <CheckBox IsChecked="{Binding StartWithWindows, Mode=TwoWay}" Content="Start SteamSync in the tray when I sign in to Windows"/>
+          <TextBlock Text="Closing the window keeps SteamSync in the tray. Choose Exit there to quit." TextWrapping="Wrap" Foreground="#b8b8c5"/>
+          <TextBlock Text="{Binding StartupMessage}" TextWrapping="Wrap" Foreground="#ffbf80"/>
           <TextBlock Text="Automatic sync" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
           <CheckBox IsChecked="{Binding AutoSyncEnabled, Mode=TwoWay}" IsEnabled="{Binding CanSaveDuringSync}" Content="Check for game changes while SteamSync is open"/>
           <TextBlock Text="{Binding AutomationMessage}" TextWrapping="Wrap" Foreground="#a8cbff"/>
+          <CheckBox IsChecked="{Binding WatchChanges, Mode=TwoWay}" IsEnabled="{Binding AutoSyncEnabled}"
+                    Content="Preview for this session · Detect local changes between checks"/>
+          <TextBlock Text="Watches Epic, GOG and Ubisoft inventories and custom folder roots. Live additions can run on detection. Full sync stays on schedule. Gaming impact is unverified."
+                     TextWrapping="Wrap" Foreground="#b8b8c5"/>
           <StackPanel Orientation="Horizontal" Spacing="12" IsEnabled="{Binding AutoSyncEnabled}">
             <TextBlock Text="Check every (minutes)" VerticalAlignment="Center"/>
             <NumericUpDown Value="{Binding AutoSyncMinutes, Mode=TwoWay}" Minimum="2" Maximum="1440"
@@ -39,7 +47,7 @@
           </StackPanel>
           <TextBlock Text="The switch saves immediately. Use Save Settings for profiles, sources and interval changes."
                      Foreground="#b8b8c5" FontSize="13" TextWrapping="Wrap"/>
-          <TextBlock Text="Only selected profiles are updated. Existing artwork may update on disk while Steam runs. Shortcuts wait for exit. SteamSync never restarts Steam automatically."
+          <TextBlock Text="Only selected profiles are updated. Live mode can add new games while Steam runs. Edits and removals wait for exit. SteamSync never restarts Steam automatically."
                      Foreground="#9e9ea8" FontSize="13" TextWrapping="Wrap"/>
         </StackPanel>
       </Border>

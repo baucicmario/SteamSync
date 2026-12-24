@@ -13,7 +13,7 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
     public string Name => "Epic Games";
     public string PlatformId => "Epic";
 
-    private static readonly string ManifestsPath = Path.Combine(
+    internal static readonly string ManifestsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "Epic", "EpicGamesLauncher", "Data", "Manifests");
 
@@ -512,7 +512,7 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
         return candidate.LineOrder > existing.LineOrder;
     }
 
-    private static IReadOnlyList<string> GetDefaultEglv2Paths()
+    internal static IReadOnlyList<string> GetDefaultEglv2Paths()
     {
         var paths = new List<string>();
         try

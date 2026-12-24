@@ -16,6 +16,13 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
 
     public int LiveArtworkPending { get; private set; }
     public int LiveArtworkAccepted { get; private set; }
+    internal Func<SteamArtworkRefresh>? LiveSessionFactory { get; init; }
+    private HashSet<uint> _detected = [];
+    private string? _lastLiveProfile;
+    private Dictionary<uint, uint> _lastLiveAdded = [];
+
+    private SteamArtworkRefresh? OpenLiveSession() => LiveSessionFactory?.Invoke() ??
+        (process == null && handler == null ? new SteamArtworkRefresh(logger) : null);
 
     public bool IsSteamRunning(AppSettings settings)
     {
@@ -61,6 +68,7 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             settings.PrioritiseLaunchers, settings.LauncherPriority, settings.IncludeUninstalledGames,
             game => Enabled(game, settings));
         CompletedSources = detection.CompletedSources;
+        _detected = found.Where(g => g.IsInstalled).Select(g => g.SteamAppId).ToHashSet();
         return games.GetAll();
     }
 
@@ -189,6 +197,198 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         return media.Failures;
     }
 
+    // Detection must never fall through to a full disk sync, even if Steam exits mid-scan.
+    public async Task<string?> TryAddDetectedAsync(AppSettings settings, CancellationToken ct)
+    {
+        _lastLiveProfile = null;
+        _lastLiveAdded = [];
+        if (!settings.UseLiveArtwork) return null;
+        var all = Load();
+        var additions = _detected.Count == 0 ? [] : all.Where(g => _detected.Contains(g.SteamAppId) && Eligible(g, settings)).ToList();
+        var removals = CompletedSources.Count == 0 ? [] : all.Where(g =>
+            ShortcutProfile.IsDisappearedCustom(g, g.SourcePlatform) &&
+            IsSourceEnabled(g.SourcePlatform + ":" + g.SourceId, g.SourceScope, settings) &&
+            CompletedSources.Contains(g.SourceScope, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (additions.Count == 0 && removals.Count == 0) return null;
+        if (settings.SelectedProfiles is not { Count: > 0 })
+            return additions.Count > 0 ? "Live add deferred. Select the signed-in Steam profile and save Settings." : null;
+        try
+        {
+            if (!IsSteamRunning(settings)) return null;
+            using var session = OpenLiveSession();
+            if (session == null) return null;
+            var removeMsg = removals.Count == 0 ? null : await RemoveLiveAsync(settings, session, removals, null, CompletedSources, ct);
+            var addMsg = additions.Count == 0 ? null : await AddLiveAsync(settings, session, additions, null, ct);
+            var message = CombineLiveMessages(removeMsg, addMsg);
+            if (message != null) logger.Log("Sync", message);
+            return message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return Defer(settings, "could not verify Steam or its shortcut data", additions.Count == 0);
+        }
+    }
+
+    // Apply artwork only to shortcuts added by the preceding live detection pass, without touching shortcuts.vdf.
+    public async Task<string?> SyncLiveArtworkAsync(AppSettings settings, CancellationToken ct, bool enrich = false)
+    {
+        var profile = _lastLiveProfile;
+        var map = _lastLiveAdded;
+        _lastLiveProfile = null;
+        _lastLiveAdded = [];
+        if (!settings.UseLiveArtwork || string.IsNullOrEmpty(profile) || map.Count == 0 ||
+            settings.SelectedProfiles?.Contains(profile) != true)
+            return null;
+        try
+        {
+            if (!IsSteamRunning(settings)) return null;
+            var root = settings.SteamInstallPath ?? SteamPathResolver.GetSteamInstallPath();
+            var grid = root == null ? null : SteamPathResolver.GetGridPath(profile, root);
+            if (grid == null) return null;
+            var games = Load().Where(g => map.ContainsKey(g.SteamAppId) && Eligible(g, settings)).ToList();
+            if (games.Count == 0) return null;
+            using var refresh = OpenLiveSession();
+            if (refresh == null || refresh.CurrentProfile != profile) return null;
+            using var media = CreateMediaService(settings);
+            media.LiveRefresh = refresh;
+            media.RepaintAppIds = map.Values.ToHashSet();
+            CacheWrites = GridWrites = VariantsGenerated = LiveArtworkAccepted = LiveArtworkPending = MediaRowsSaved = 0;
+            if (enrich) await EnrichAndSaveAsync(media, games, ct);
+            var before = games.Select(MediaState.From).ToArray();
+            try { await media.SyncArtworkAsync(games, [grid], ct, map); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogError("Artwork", $"Artwork cache unavailable: {ex.Message}", ex);
+                foreach (var game in games) game.ArtworkCached = false;
+            }
+            if (settings.SelectedProfiles.All(p => p == profile))
+                SaveChanges(games, before);
+            CacheWrites = media.CacheWrites;
+            GridWrites = media.GridWrites;
+            VariantsGenerated = media.VariantsGenerated;
+            LiveArtworkAccepted = refresh.Accepted;
+            LiveArtworkPending = refresh.Pending;
+            logger.Log("Sync", $"Live detection artwork for profile {profile}: {media.Statistics}, accepted {LiveArtworkAccepted}, pending {LiveArtworkPending}.");
+            if (media.Failures > 0) return "Artwork sync had failures. Check Logs.";
+            if (LiveArtworkPending > 0) return $"{GridWrites} artwork file{(GridWrites == 1 ? "" : "s")} updated, {LiveArtworkPending} pending repaint.";
+            if (GridWrites > 0) return $"{GridWrites} artwork file{(GridWrites == 1 ? "" : "s")} updated.";
+            return LiveArtworkAccepted > 0 ? "Live artwork refreshed." : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            logger.LogError("Artwork", "Live detection artwork skipped.", ex);
+            return "Artwork sync deferred. Check Logs.";
+        }
+    }
+
+    private static string? CombineLiveMessages(string? first, string? second) =>
+        first == null ? second : second == null ? first : first + " " + second;
+
+    private static string Defer(AppSettings settings, string reason, bool removal = false) =>
+        $"Live {(removal ? "remove" : "add")} deferred ({reason}). " + (settings.AutoSyncEnabled
+            ? "Automatic sync will retry after Steam exits." : "Sync after Steam exits.");
+
+    private async Task<string?> RemoveLiveAsync(AppSettings settings, SteamArtworkRefresh session,
+        IReadOnlyList<DetectedGame> candidates, SyncResult? result,
+        IReadOnlyCollection<string>? completedSources, CancellationToken ct)
+    {
+        bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings) &&
+            (completedSources == null || completedSources.Contains(
+                string.IsNullOrEmpty(scope) ? source.Split(':', 2)[0] : scope, StringComparer.OrdinalIgnoreCase));
+        var games = candidates.Where(g =>
+            ShortcutProfile.IsDisappearedCustom(g, g.SourcePlatform) &&
+            SourceEnabled(g.SourcePlatform + ":" + g.SourceId, g.SourceScope)).ToList();
+        if (games.Count == 0) return null;
+        try
+        {
+            var profile = session.CurrentProfile;
+            if (profile == null || settings.SelectedProfiles?.Contains(profile) != true)
+            {
+                bool anyRemovable = settings.SelectedProfiles?.Distinct().Any(id =>
+                {
+                    var candidatePath = SteamPathResolver.GetShortcutsVdfPath(id, settings.SteamInstallPath);
+                    return candidatePath != null && new ShortcutProfile(candidatePath).HasRemovableLive(games, SourceEnabled);
+                }) == true;
+                return anyRemovable ? Defer(settings, "active Steam profile unknown or not selected", removal: true) : null;
+            }
+            var path = SteamPathResolver.GetShortcutsVdfPath(profile, settings.SteamInstallPath);
+            if (path == null || result != null && !result.ProfileAppIds.ContainsKey(profile))
+                return Defer(settings, "active Steam profile unavailable", removal: true);
+            var map = result?.ProfileAppIds[profile];
+            var (removed, reason) = await Task.Run(() => new ShortcutProfile(path).RemoveLive(games,
+                (id, title, token) => session.RemoveShortcutAsync(profile, id, title, token),
+                SourceEnabled, map, ct), ct);
+            if (result != null) result.ShortcutsRemoved += removed;
+            string? message = removed > 0 ? $"Steam removed {removed} live shortcut{(removed == 1 ? "" : "s")}." : null;
+            if (reason != null) return (message == null ? "" : message + " ") + Defer(settings, reason, removal: true);
+            return message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return Defer(settings, "could not verify Steam or its shortcut data", removal: true);
+        }
+    }
+
+    private async Task<string?> AddLiveAsync(AppSettings settings, SteamArtworkRefresh session,
+        List<DetectedGame> selected, SyncResult? result, CancellationToken ct)
+    {
+        var games = selected.Where(g => g.IsInstalled && !g.IsInstalling).ToList();
+        if (games.Count == 0) return null;
+        try
+        {
+            var profile = session.CurrentProfile;
+            if (profile == null || settings.SelectedProfiles?.Contains(profile) != true)
+                return Defer(settings, "active Steam profile unknown or not selected");
+            var path = SteamPathResolver.GetShortcutsVdfPath(profile, settings.SteamInstallPath);
+            if (path == null || result != null && !result.ProfileAppIds.ContainsKey(profile))
+                return Defer(settings, "active Steam profile unavailable");
+            var map = result?.ProfileAppIds[profile] ?? [];
+            games.RemoveAll(g => map.ContainsKey(g.SteamAppId));
+            if (games.Count == 0) return null;
+            bool incomplete = false;
+            if (_ownership?.Enabled == true)
+            {
+                if (result == null)
+                {
+                    // Direct discovery can precede enrichment. Resolve ownership
+                    // before sending a shortcut, even for a monitor-only scan.
+                    var uncheckedGames = games.Where(g => !g.StoreChecked && g.OfficialSteamAppId == null).ToList();
+                    if (uncheckedGames.Count != 0)
+                    {
+                        using var media = CreateMediaService(settings);
+                        await EnrichAndSaveAsync(media, uncheckedGames, ct);
+                    }
+                }
+                if (games.Any(g => g.OfficialSteamAppId is > 0))
+                {
+                    var snapshot = await _ownership.ReadAsync(profile, ct);
+                    if (snapshot.Owned == null) return Defer(settings, "Steam ownership unavailable");
+                    games.RemoveAll(snapshot.Owned.Contains);
+                }
+                incomplete = games.RemoveAll(g => g.OfficialSteamAppId == null && !g.StoreChecked) > 0;
+                if (games.Count == 0 && incomplete) return Defer(settings, "Steam Store lookup incomplete");
+                if (games.Count == 0) return null;
+            }
+            var (added, reason) = await Task.Run(() => new ShortcutProfile(path).AddLive(games,
+                (shortcut, reserved, token) => session.AddShortcutAsync(profile, shortcut, reserved, token),
+                map, ct), ct);
+            if (result != null) result.ShortcutsAdded = added;
+            else if (added > 0)
+            {
+                _lastLiveProfile = profile;
+                _lastLiveAdded = new Dictionary<uint, uint>(map);
+            }
+            if (incomplete) reason ??= "Steam Store lookup incomplete";
+            string? message = added > 0 ? $"Steam added {added} live shortcut{(added == 1 ? "" : "s")}." : null;
+            if (reason != null) return (message == null ? "" : message + " ") + Defer(settings, reason);
+            return message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return Defer(settings, "could not verify Steam or its shortcut data");
+        }
+    }
+
     public async Task<SyncResult> SyncAsync(AppSettings settings, bool force, CancellationToken ct,
         IProgress<string>? progress = null, IReadOnlyCollection<string>? completedSources = null, int? replayGameId = null)
     {
@@ -230,20 +430,20 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
                 }
             }
             var mapped = live.ProfileAppIds.Values.SelectMany(map => map.Keys).ToHashSet();
-            selected.RemoveAll(game => !mapped.Contains(game.SteamAppId));
-            live.Messages.Add("Steam running. Checked existing artwork only. Shortcut changes require Steam to exit.");
+            selected.RemoveAll(game => !mapped.Contains(game.SteamAppId) &&
+                (!settings.UseLiveArtwork || replayGameId.HasValue || !game.IsInstalled));
+            live.Messages.Add("Steam running. Disk shortcut edits wait until Steam exits.");
         }
         using var media = CreateMediaService(settings);
-        using var refresh = live != null && process == null && handler == null &&
-            settings.UseLiveArtwork
-            ? new SteamArtworkRefresh(logger) : null;
+        using var refresh = live != null && settings.UseLiveArtwork ? OpenLiveSession() : null;
         if (replayGameId.HasValue && refresh == null)
             throw new InvalidOperationException("Start Steam before retrying live artwork.");
         media.ReplayOnly = replayGameId.HasValue;
         media.LiveRefresh = refresh;
         progress?.Report("Checking saved matches and VR status…");
         MediaRowsSaved = 0;
-        if (!media.ReplayOnly) await EnrichAndSaveAsync(media, selected, ct);
+        bool enrichFirst = live == null || refresh == null || _ownership?.Enabled == true;
+        if (!media.ReplayOnly && enrichFirst) await EnrichAndSaveAsync(media, selected, ct);
 
         if (live != null && _ownership?.Enabled == true && selected.Any(g => g.OfficialSteamAppId is > 0))
         {
@@ -256,6 +456,17 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
                 else
                     foreach (var game in selected.Where(snapshot.Owned.Contains)) map.Remove(game.SteamAppId);
             }
+        }
+
+        if (live != null && refresh != null && !media.ReplayOnly)
+        {
+            var removeMsg = await RemoveLiveAsync(settings, refresh, candidates, live, completedSources, ct);
+            var addMsg = await AddLiveAsync(settings, refresh, selected, live, ct);
+            live.LiveShortcutMessage = CombineLiveMessages(removeMsg, addMsg);
+            if (live.LiveShortcutMessage != null) live.Messages.Add(live.LiveShortcutMessage);
+            var mapped = live.ProfileAppIds.Values.SelectMany(map => map.Keys).ToHashSet();
+            selected.RemoveAll(game => !mapped.Contains(game.SteamAppId));
+            if (!enrichFirst) await EnrichAndSaveAsync(media, selected, ct);
         }
 
         async Task Artwork(SyncResult result, CancellationToken token)

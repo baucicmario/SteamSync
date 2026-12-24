@@ -10,6 +10,7 @@ bld/
 [Ll]og/
 [Ll]ogs/
 publish/
+installer/output/
 *.zip
 
 # NuGet

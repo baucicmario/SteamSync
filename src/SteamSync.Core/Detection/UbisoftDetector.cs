@@ -14,8 +14,8 @@ public class UbisoftDetector : DetectorStatus, IGameDetector
     public string Name => "Ubisoft Connect";
     public string PlatformId => "Ubisoft";
 
-    private const string RegistryPath32 = @"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
-    private const string RegistryPath64 = @"SOFTWARE\Ubisoft\Launcher\Installs";
+    internal const string RegistryPath32 = @"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs";
+    internal const string RegistryPath64 = @"SOFTWARE\Ubisoft\Launcher\Installs";
 
     private static readonly string[] CachePaths = new[]
     {

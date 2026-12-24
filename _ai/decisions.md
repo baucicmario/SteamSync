@@ -48,8 +48,16 @@
 ### DEC-012 - Profile ownership and unattended sync
 
 - CONFIRMED #18 uses [Valve ownership](../docs/Ownership.md) plus a matching AppID and source title. Preserve global selections and hide only proven managed shortcuts. The Steam Web API key comes from the process environment.
-- CONFIRMED #17 uses opt-in periodic discovery, normal sync and completed-source removal guards. While Steam runs, update verified existing artwork files only. Recheck for exit after deferral. No automatic Steam termination. Owner requested an optional [Griddle-style refresh](../README.md#experimental-artwork-refresh) with normal file fallback. Games and Settings share a live artwork switch. Owner approved tracking the created marker by Windows file identity and removing it only on explicit switch-off if still empty, with no other links. Keep the process flag as a default for unset preferences. Save the automatic sync switch immediately. #19 uses the existing key store and optional dismissal flag. Owner approved these additive settings.
+- CONFIRMED #17 uses opt-in periodic discovery, normal sync and completed-source removal guards. DEC-014 extends the original artwork-only behavior while Steam runs. Recheck for exit after deferral. No automatic Steam termination. Owner requested an optional [Griddle-style refresh](../README.md#experimental-artwork-refresh) with normal file fallback. Games and Settings share a live artwork switch. Owner approved tracking the created marker by Windows file identity and removing it only on explicit switch-off if still empty, with no other links. Keep the process flag as a default for unset preferences. Save the automatic sync switch immediately. #19 uses the existing key store and optional dismissal flag. Owner approved these additive settings.
 - CONFIRMED #16 uses source-specific variant keys and faster lossless compression under existing concurrency limits. See [measurements](../docs/PERFORMANCE.md).
+
+### DEC-013 - Windows sign-in and tray lifetime
+
+Per-user Run registration uses a quoted executable path and `--tray`. HKCU Software\SteamSync records the initial choice independently of the settings file. Only an exact matching startup command may be removed. Closing hides the window. Exit drains the existing automation and save queues. Notification-based discovery is a session preview pending gaming measurements. DEC-012 governs unattended writes.
+
+### DEC-014 - Live shortcut additions and custom folder removals
+
+CONFIRMED owner requested detection-time additions without a separate sync, plus complete managed shortcut removal on custom folder disappearance and recreation on return. Reuse the debugger opt-in and explicit profile selection. [Live shortcuts](../src/SteamSync.Core/Steam/ShortcutProfile.Live.cs) only target the signed-in profile. Preserve Steam’s returned ID separately from the library ID, record add/remove intents separately from the committed journal (`.steamsync.live`, reading legacy JSON array format), defer uncertain replies, and verify the saved shortcut before normal ownership and tag reconciliation. Live and closed/Force merges remove only uniquely-owned managed shortcuts for disappeared `Custom` games from enabled/completed sources (even on zero-detected scans). Confirmed live removals exclude stale VDF rows and allow reused IDs during recreation. Disconnected roots and other non-custom shortcut edits remain protected/deferred.
 
 ## OBSERVED — Existing Product Architecture Choices
 

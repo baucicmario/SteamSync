@@ -16,6 +16,35 @@ public partial class SettingsViewModel : ViewModelBase
 {
     private readonly SettingsStore _store;
     public event Action? Saved;
+    internal event Action<bool>? WatchChanged;
+    [ObservableProperty] private bool _watchChanges;
+    partial void OnWatchChangesChanged(bool value) => WatchChanged?.Invoke(value);
+    private bool _startWithWindows;
+    [ObservableProperty] private string _startupMessage = "";
+
+    internal void InitializeStartup()
+    {
+        try { _startWithWindows = StartupRegistration.Initialize(); }
+        catch (Exception ex) { StartupMessage = ex.Message; }
+        OnPropertyChanged(nameof(StartWithWindows));
+    }
+
+    public bool StartWithWindows
+    {
+        get => _startWithWindows;
+        set
+        {
+            if (value == _startWithWindows) return;
+            try
+            {
+                StartupRegistration.SetEnabled(value);
+                _startWithWindows = value;
+                StartupMessage = "";
+            }
+            catch (Exception ex) { StartupMessage = ex.Message; }
+            OnPropertyChanged();
+        }
+    }
     public string OwnershipStatus => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("STEAMSYNC_STEAM_WEB_API_KEY"))
         ? "Native Steam ownership checks are off. Set STEAMSYNC_STEAM_WEB_API_KEY and restart SteamSync to enable them."
         : "Steam Web API key detected. Sync checks ownership for each selected profile. See Logs for unavailable libraries.";

@@ -12,6 +12,21 @@ public partial class GameListViewModel
     private Task _loop = Task.CompletedTask;
     private bool _editing, _closing, _waitingForExit;
     private DateTime? _lastSuccess;
+    private bool _paused;
+    private InventoryMonitor? _monitor;
+    internal bool WatchChanges { get; set; }
+
+    public void PauseMonitoring(bool paused)
+    {
+        _paused = paused;
+        ConfigureAutomation();
+    }
+
+    internal void TraySync()
+    {
+        if (!_closing && !_editing && !ConfirmingClear && !IsBusy)
+            _ = PerformSync(false);
+    }
 
     [ObservableProperty]
     private string _automationStatus = "Auto sync off";
@@ -19,7 +34,7 @@ public partial class GameListViewModel
     private void UpdateAutomationStatus()
     {
         var settings = _settings.Current;
-        var mode = settings.AutoSyncEnabled
+        var mode = _paused ? "Monitoring paused" : settings.AutoSyncEnabled
             ? $"Auto sync every {Math.Clamp(settings.AutoSyncMinutes, 2, 1440)} min"
             : "Auto sync off";
         AutomationStatus = _lastSuccess is { } time
@@ -33,11 +48,42 @@ public partial class GameListViewModel
     {
         if (_closing) return;
         _schedule?.Cancel();
+        _monitor?.Dispose();
+        _monitor = null;
         _schedule = null;
         UpdateAutomationStatus();
-        if (!_settings.Current.AutoSyncEnabled) return;
+        if (_paused || !_settings.Current.AutoSyncEnabled) return;
         _schedule = new CancellationTokenSource();
         _loop = ScheduleAsync(_schedule);
+        if (WatchChanges)
+        {
+            var schedule = _schedule;
+            _monitor = new InventoryMonitor(_settings.Current, _logger, batch =>
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (_closing || schedule != _schedule || _monitor == null) return;
+                    if (IsBusy || _editing || ConfirmingClear)
+                    {
+                        _monitor.Retry(batch);
+                        return;
+                    }
+                    // Live additions enrich and apply artwork for newly added shortcuts only.
+                    _ = RunAsync("Updating changed sources...", async ct =>
+                    {
+                        var settings = _settings.Current;
+                        var local = await Task.Run(() => _workflow.DiscoverAsync(settings, false, null, ct,
+                            InventoryMonitor.CreateDetection(settings, _logger, batch)), ct);
+                        Display(local, promptForReview: IsReviewPromptVisible);
+                        var live = await Task.Run(() => _workflow.TryAddDetectedAsync(settings, ct), ct);
+                        if (live != null) _waitingForExit = true;
+                        var artwork = await Task.Run(() => _workflow.SyncLiveArtworkAsync(settings, ct, enrich: true), ct);
+                        if (artwork != null) Display(await Task.Run(_workflow.Load, ct), promptForReview: IsReviewPromptVisible);
+                        StatusMessage = live != null
+                            ? (artwork == null ? live : $"{live} {artwork}")
+                            : "Library updated. Steam sync follows the regular schedule.";
+                    });
+                }));
+        }
     }
 
     private async Task ScheduleAsync(CancellationTokenSource schedule)
@@ -98,7 +144,7 @@ public partial class GameListViewModel
     public Task RunAutomaticAsync(GameDetectionService? detection = null)
     {
         var settings = _settings.Current;
-        if (_closing || !settings.AutoSyncEnabled || _editing || ConfirmingClear)
+        if (_closing || _paused || !settings.AutoSyncEnabled || _editing || ConfirmingClear)
             return Task.CompletedTask;
 
         return RunAsync("Checking for game changes...", async ct =>

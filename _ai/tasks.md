@@ -5,6 +5,11 @@
 
 **Contract for Stages 1–5:** [workflows/bug-fix.md](workflows/bug-fix.md). Do not start any stage without explicit owner approval.
 
+## Background operation
+
+- #20–21 COMPLETE in code. Windows sign-in and interactive tray checks NOT_VERIFIED.
+- #22 IN_PROGRESS. Session-only local detection preview. Keep default off pending comparative frame times, 1% lows, CPU and disk checks during gameplay and installation bursts. Retain periodic fallback.
+
 ## Live artwork follow-up (COMPLETE)
 
 - Absolute Drift on GOG exposed stale source reservations in live artwork lookup. [AutomationTests](../tests/SteamSync.Core.Tests/AutomationTests.cs) verifies the surviving ID receives installed art and two present IDs remain protected.

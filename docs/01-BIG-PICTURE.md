@@ -37,6 +37,8 @@ flowchart LR
 ## End-to-End Workflows
 
 ### 1. Startup & Library Load
+The first process owns a session-local event. A second manual launch signals it to open the existing UI. The per-user Windows Run entry passes `--tray`. Avalonia uses explicit shutdown and creates the window only on demand. Tray Exit cancels work and drains saves. Setup waits for first display.
+
 1. `MainViewModel` creates `SettingsStore`, `SyncLogger`, `SettingsViewModel`, and `GameListViewModel`.
 2. `GameListViewModel.LoadAsync` loads saved rows from SQLite on a worker thread (no Steam grid probes or directory creation) and filters uninstalled entries according to `IncludeUninstalledGames`.
 3. `SettingsViewModel.RefreshProfilesAsync` discovers numeric `userdata/<id>` profiles when opening Settings.
@@ -45,9 +47,13 @@ flowchart LR
 
 ### Automatic reconciliation
 
-After startup setup, on automatic sync toggle and on each settings save, `GameListViewModel.ConfigureAutomation` replaces its cancellable delay loop. The UI dispatcher serializes entry into the same operation gate used by manual commands. Checks defer during edits and busy operations. Discovery uses the existing metadata cache and complete-inventory rules. No event queue or per-file watcher is needed. The next interval starts when work ends. Shutdown cancels the loop and the active operation and drains pending selections.
+Tray startup starts automation directly. Manual startup waits for setup. Settings changes and pause/resume replace the cancellable schedule. The UI dispatcher serializes checks with manual commands. Checks defer during edits and busy operations. Discovery uses the existing metadata cache and complete-inventory rules. The next interval starts when work ends. The [session preview](../README.md#automatic-sync-and-steam-ownership) coalesces notifications by source and runs targeted discovery, including live additions when enabled. Shutdown cancels the loop and active operation and drains pending selections.
 
-Each check reloads detached rows, updates the list and uses normal sync for selected profiles. While Steam runs, the workflow reads the shortcut file and committed ownership journal without modifying either. Only unambiguous managed entries with matching source IDs can receive artwork. After a deferred sync the scheduler polls Steam state every ten seconds until exit or the next scan. The running client may cache artwork. With [experimental refresh](../README.md#experimental-artwork-refresh) enabled, the workflow creates a per-sync SteamArtworkRefresh session. Only changed writes to the active profile are submitted, serially, through a fixed local Steam debugger target. A failed connection pauses the current pass. Pending images are recorded in the artwork index and retried on the next live sync after fingerprint verification. An individual image rejection does not block other slots. No shortcut commands go through the debugger. Automatic removal requires a completed source scope. The profile writer checks Steam again during commit. The client can still start after the check. Disk completion does not guarantee a live refresh. See [settings and limitations](../README.md#automatic-sync-and-steam-ownership).
+Each check reloads detached rows, updates the list and uses normal sync for selected profiles. During live sync SteamSync reads the shortcut file and committed journal without modifying either. The scheduler checks for exit every ten seconds after deferral. [Live mode](../README.md#experimental-artwork-refresh) uses one serial session per pass through a fixed local Steam debugger target.
+
+Manual detection, monitored discovery and normal sync can add selected installed games for the signed-in, selected profile. The client account must agree with the Windows active user. SteamSync records intent in `shortcuts.vdf.steamsync.live` before requesting creation. It only configures a fresh Steam-assigned ID. An uncertain reply prevents blind retries. Once Steam exits, the profile merge checks the saved ID, name and command before tagging the entry and recording its source. Uncertain matches require review. The local library ID stays stable. Automatic removal requires a completed source scope.
+
+Changed artwork can use the new ID immediately. Later passes require a matching live record or a verified managed shortcut. Pending images retry on the next live sync after fingerprint verification. An individual image rejection does not block other slots. The profile writer checks Steam again during commit. The client can still start after the check. Disk completion does not guarantee a live refresh.
 
 ### 2. Detection & Enrichment
 1. `LibraryWorkflow.DiscoverAsync` configures enabled detectors and `DiscoveryCache` (bypassed on **Full rescan**).
@@ -117,7 +123,7 @@ The library keeps source identity, display metadata and external IDs separate.
 
 Local catalogs, license tables and logs can be stale. Confirm the account, edition, install location and any launcher prompts. Protocol construction has fixture coverage. Live launcher responses still need manual verification. Ubisoft registry IDs and cache IDs can differ, so verify editions when both identifiers are present. No local install command exists for a missing standalone executable.
 
-A click requests installation. Only **Detect Games** reads launcher evidence, and visual changes appear after the next sync. While SteamSync is closed no monitoring or artwork changes occur. A confirmed uninstall restores the saved install action or hides the managed entry when the option is off. An incomplete scan retains prior installs. Steam can require a restart to show changes.
+A click requests installation. Manual and automatic discovery read launcher evidence. Choosing Exit in the tray stops monitoring. A confirmed uninstall restores the saved install action or hides the managed entry when the option is off. An incomplete scan retains prior installs. Steam can require a restart to show changes.
 
 ## Database Schema & Migrations
 

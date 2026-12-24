@@ -13,6 +13,7 @@ namespace SteamSync.Core.Artwork;
 public sealed partial class MediaService
 {
     internal bool ReplayOnly { get; set; }
+    internal HashSet<uint>? RepaintAppIds { get; set; }
     internal Steam.SteamArtworkRefresh? LiveRefresh { get; set; }
     private const long MaxPixels = 16_000_000;
     private sealed record Asset(string Suffix, string Endpoint, string Query, string? SteamFallback);
@@ -118,7 +119,7 @@ public sealed partial class MediaService
                         {
                             if (LiveRefresh != null && grid.RecordedPath(stem) is { Length: > 0 } saved &&
                                 index.Written.TryGetValue(saved, out var output) && output.Variant == variant &&
-                                (ReplayOnly || output.LivePending))
+                                (ReplayOnly || output.LivePending || RepaintAppIds?.Contains(group.Key) == true))
                             {
                                 var pending = await LiveRefresh.TryRefreshAsync(saved, group.Key, asset.Suffix,
                                     null, output.Hash, token);

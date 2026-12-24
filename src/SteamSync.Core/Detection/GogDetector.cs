@@ -14,7 +14,7 @@ public class GogDetector : DetectorStatus, IGameDetector
     public string Name => "GOG Galaxy";
     public string PlatformId => "GOG";
 
-    private const string RegistryPath = @"SOFTWARE\WOW6432Node\GOG.com\Games";
+    internal const string RegistryPath = @"SOFTWARE\WOW6432Node\GOG.com\Games";
     private static readonly string GalaxyDbPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         @"GOG.com\Galaxy\storage\galaxy-2.0.db");

@@ -39,6 +39,25 @@ public sealed class AutomationTests : IDisposable, ISteamProcess
         _service = new GameDetectionService(_log) { IncludeUninstalledGames = true };
     }
 
+    [Fact]
+    public async Task TrayPauseSurvivesReconfigurationAndResumeRunsOnlyOnce()
+    {
+        var detector = new Inventory();
+        _service.RegisterDetector(detector);
+        _settings.Save(s => { s.AutoSyncEnabled = true; s.SelectedProfiles = []; });
+        _vm.PauseMonitoring(true);
+        _vm.ConfigureAutomation();
+        await _vm.RunAutomaticAsync(_service);
+        Assert.Equal(0, detector.Calls);
+        Assert.Contains("paused", _vm.AutomationStatus);
+        _vm.PauseMonitoring(false);
+        await _vm.RunAutomaticAsync(_service);
+        Assert.Equal(1, detector.Calls);
+        await _vm.ShutdownAsync();
+        await _vm.RunAutomaticAsync(_service);
+        Assert.Equal(1, detector.Calls);
+    }
+
     public void Dispose()
     {
         _provider.Dispose();
