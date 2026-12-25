@@ -36,12 +36,13 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
-      - name: Build Release and installer
+      - name: Build Release
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           dotnet build SteamSync.sln -c Release `
+            -p:SkipInstallerBuild=true `
             -p:VersionPrefix="$env:VERSION" `
             -p:Version="$env:VERSION" `
             -p:FileVersion="$env:VERSION" `
@@ -51,17 +52,51 @@ jobs:
         shell: pwsh
         run: dotnet test tests/SteamSync.Core.Tests/SteamSync.Core.Tests.csproj -c Release --no-build --nologo
 
-      - name: Verify installer and generate SHA256SUMS.txt
+      - name: Build installer and generate SHA256SUMS.txt
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $setup = "installer/output/SteamSync-Setup.exe"
+          $candidates = @(
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\ProgramData\chocolatey\bin\ISCC.exe",
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe")
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = Get-ChildItem -Path ${env:ProgramFiles(x86)}, $env:ProgramFiles, "C:\ProgramData\chocolatey" -Filter "ISCC.exe" -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $iscc) {
+            choco list
+            throw "ISCC.exe was not found after installing Inno Setup."
+          }
+
+          Write-Host "Using ISCC: $iscc"
+          $sourceDir = (Resolve-Path "src/SteamSync.UI/bin/Release/net10.0-windows10.0.17763.0").Path
+          $outputDir = Join-Path (Resolve-Path "installer").Path "output"
+          $scriptPath = (Resolve-Path "installer/SteamSync.iss").Path
+          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
+          & $iscc "/DMyAppVersion=$env:VERSION" "/DSourceDir=$sourceDir" "/DOutputDir=$outputDir" $scriptPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE."
+          }
+
+          $setup = Join-Path $outputDir "SteamSync-Setup.exe"
           if (-not (Test-Path $setup)) {
             throw "Expected installer artifact not found at $setup"
           }
           $hash = (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           $content = "$hash  SteamSync-Setup.exe`n"
           [System.IO.File]::WriteAllText(
-            (Join-Path (Resolve-Path "installer/output") "SHA256SUMS.txt"),
+            (Join-Path $outputDir "SHA256SUMS.txt"),
             $content,
             [System.Text.UTF8Encoding]::new($false))
 
