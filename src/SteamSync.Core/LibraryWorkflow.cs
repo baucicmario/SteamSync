@@ -423,6 +423,30 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
         }
     }
 
+    private async Task<string?> ApplyLiveSortAsAsync(AppSettings settings, SteamArtworkRefresh session,
+        IReadOnlyList<DetectedGame> candidates, CancellationToken ct)
+    {
+        try
+        {
+            var profile = session.CurrentProfile;
+            if (profile == null || settings.SelectedProfiles?.Contains(profile) != true) return null;
+            var path = SteamPathResolver.GetShortcutsVdfPath(profile, settings.SteamInstallPath);
+            if (path == null) return null;
+            bool SourceEnabled(string source, string? scope) => IsSourceEnabled(source, scope, settings);
+            var (updated, reason) = await Task.Run(() => new ShortcutProfile(path).ApplyLiveSortAs(
+                candidates, settings.SortUninstalledLast,
+                (id, title, sortAs, token) => session.SetShortcutSortAsAsync(profile, id, title, sortAs, token),
+                SourceEnabled, ct), ct);
+            string? message = updated > 0 ? $"Steam updated sort order for {updated} live shortcut{(updated == 1 ? "" : "s")}." : null;
+            if (reason != null) return (message == null ? "" : message + " ") + $"Live sort order deferred ({reason}).";
+            return message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            return "Live sort order deferred (could not verify Steam or its shortcut data).";
+        }
+    }
+
     public async Task<SyncResult> SyncAsync(AppSettings settings, bool force, CancellationToken ct,
         IProgress<string>? progress = null, IReadOnlyCollection<string>? completedSources = null, int? replayGameId = null)
     {
@@ -519,7 +543,8 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             var (removeMsg, customPlays) = await RemoveLiveAsync(settings, refresh, candidates, live, completedSources, ct, replaceable);
             var addMsg = ownershipDefer != null ? Defer(settings, ownershipDefer) :
                 await AddLiveAsync(settings, refresh, selected, live, ct, customPlays, ownershipChecked, ownershipIncomplete);
-            live.LiveShortcutMessage = CombineLiveMessages(removeMsg, addMsg);
+            var sortMsg = await ApplyLiveSortAsAsync(settings, refresh, candidates, ct);
+            live.LiveShortcutMessage = CombineLiveMessages(CombineLiveMessages(removeMsg, addMsg), sortMsg);
             if (live.LiveShortcutMessage != null) live.Messages.Add(live.LiveShortcutMessage);
             var mapped = live.ProfileAppIds.Values.SelectMany(map => map.Keys).ToHashSet();
             selected.RemoveAll(game => !mapped.Contains(game.SteamAppId));
@@ -591,8 +616,8 @@ public sealed class LibraryWorkflow(string directory, SyncLogger logger, HttpMes
             (completedSources == null || completedSources.Contains(
                 string.IsNullOrEmpty(scope) ? source.Split(':', 2)[0] : scope, StringComparer.OrdinalIgnoreCase));
         var sync = live ?? (force
-            ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork, SourceEnabled)
-            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, SourceEnabled));
+            ? await injector.ForceSyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, Artwork, SourceEnabled, settings.SortUninstalledLast)
+            : await injector.SyncAsync(candidates, profiles, settings.IncludeUninstalledGames, ct, SourceEnabled, settings.SortUninstalledLast));
         if (!force) await Artwork(sync, ct);
         if (media.Failures > 0) sync.Errors.Add($"{media.Failures} media requests or file operations failed. Check Logs.");
         foreach (var message in sync.Messages.Concat(sync.Errors)) logger.Log("Sync", message);

@@ -122,6 +122,15 @@ internal sealed class SteamArtworkRefresh(SyncLogger log, Func<string?>? activeP
             (socket, sequence, token) => SendRemoveShortcutAsync(socket, sequence, profile, id, title, token), ct);
     }
 
+    internal async Task<bool> SetShortcutSortAsAsync(string profile, uint id, string title, string sortAs, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(profile) || id < 0x80000000u || string.IsNullOrWhiteSpace(title) ||
+            sortAs == null || sortAs.Contains('\0'))
+            return false;
+        return await RunShortcutCommandAsync(profile, false, false,
+            (socket, sequence, token) => SendSetShortcutSortAsAsync(socket, sequence, profile, id, title, sortAs, token), ct);
+    }
+
     private async Task<T> RunShortcutCommandAsync<T>(string profile, T notSentResult, T failedAfterSendResult,
         Func<WebSocket, int, CancellationToken, Task<T>> send, CancellationToken ct)
     {
@@ -227,6 +236,7 @@ internal sealed class SteamArtworkRefresh(SyncLogger log, Func<string?>? activeP
                 const startDir = {{JsonSerializer.Serialize(shortcut.StartDir ?? "")}};
                 const launchOptions = {{JsonSerializer.Serialize(shortcut.LaunchOptions ?? "")}};
                 const icon = {{JsonSerializer.Serialize(shortcut.Icon ?? "")}};
+                const sortAs = {{JsonSerializer.Serialize(shortcut.SortAs ?? "")}};
                 const isVr = {{(shortcut.OpenVr != 0 ? "true" : "false")}};
                 const reserved = new Set({{JsonSerializer.Serialize(reservedIds)}});
 
@@ -278,6 +288,7 @@ internal sealed class SteamArtworkRefresh(SyncLogger log, Func<string?>? activeP
                     ["SetShortcutStartDir", startDir],
                     ["SetShortcutLaunchOptions", launchOptions],
                     ...(icon && typeof apps.SetShortcutIcon === "function" ? [["SetShortcutIcon", icon]] : []),
+                    ...(sortAs && typeof apps.SetShortcutSortAs === "function" ? [["SetShortcutSortAs", sortAs]] : []),
                     ...(isVr && typeof apps.SetShortcutIsVR === "function" ? [["SetShortcutIsVR", true]] : [])
                 ]) {
                     if (accountId() !== expectedProfile || (await apps[method](id, arg)) === false)
@@ -344,6 +355,52 @@ internal sealed class SteamArtworkRefresh(SyncLogger log, Func<string?>? activeP
                     await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
                 }
                 return false;
+            })()
+            """;
+        return EvaluateAsync(socket, sequence, expression, static value => value.ValueKind == JsonValueKind.True, false, ct);
+    }
+
+    internal static Task<bool> SendSetShortcutSortAsAsync(WebSocket socket, int sequence, string profile,
+        uint id, string title, string sortAs, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(profile) || id < 0x80000000u || string.IsNullOrWhiteSpace(title) ||
+            sortAs == null || sortAs.Contains('\0'))
+            return Task.FromResult(false);
+
+        var expression = $$"""
+            (async () => {
+                const expectedProfile = {{JsonSerializer.Serialize(profile)}};
+                const expectedId = {{id}};
+                const expectedTitle = {{JsonSerializer.Serialize(title)}};
+                const sortAs = {{JsonSerializer.Serialize(sortAs)}};
+
+                {{AccountGuardScript}}
+
+                if (accountId() !== expectedProfile ||
+                    !Number.isInteger(expectedId) || expectedId < 0x80000000 || expectedId > 0xFFFFFFFF ||
+                    typeof expectedTitle !== "string" || !expectedTitle ||
+                    typeof sortAs !== "string")
+                    return false;
+
+                const apps = window.SteamClient?.Apps;
+                if (typeof apps?.SetShortcutSortAs !== "function") return false;
+
+                const store = window.appStore;
+                if (!store || store.m_bIsInitialized !== true ||
+                    typeof store.GetAppOverviewByAppID !== "function")
+                    return false;
+
+                const app = store.GetAppOverviewByAppID(expectedId);
+                if (!app ||
+                    typeof app.appid !== "number" || !Number.isInteger(app.appid) ||
+                    app.appid < 0x80000000 || app.appid > 0xFFFFFFFF ||
+                    (app.appid >>> 0) !== expectedId ||
+                    typeof app.display_name !== "string" || app.display_name !== expectedTitle ||
+                    typeof app.BIsShortcut !== "function" || app.BIsShortcut() !== true)
+                    return false;
+
+                const result = await apps.SetShortcutSortAs(expectedId, sortAs);
+                return result !== false && accountId() === expectedProfile;
             })()
             """;
         return EvaluateAsync(socket, sequence, expression, static value => value.ValueKind == JsonValueKind.True, false, ct);

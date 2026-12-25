@@ -75,5 +75,30 @@ public class ShortcutsVdfTests
         Assert.Equal(originalShortcuts[0].Exe, parsed.Exe);
         Assert.Equal(originalShortcuts[0].StartDir, parsed.StartDir);
         Assert.Equal(originalShortcuts[0].Tags, parsed.Tags);
+        Assert.Equal("", parsed.SortAs);
+        Assert.DoesNotContain("sortas", System.Text.Encoding.UTF8.GetString(binaryData), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SortAs_PreservesOriginalKeyCasingAndRejectsWrongType()
+    {
+        // 00 shortcuts 00 00 00 02 appid 01 SortAs "My Sort" 08 08 08
+        var raw = Convert.FromHexString(
+            "0073686F72746375747300003000" +
+            "0261707069640001000080" +
+            "01536F72744173004D7920536F727400" +
+            "080808");
+        var parsed = Assert.Single(ShortcutsVdfParser.Parse(raw));
+        Assert.Equal("My Sort", parsed.SortAs);
+        Assert.Equal(raw, ShortcutsVdfWriter.Serialize([parsed]));
+        parsed.SortAs = "Updated";
+        var updated = Assert.Single(ShortcutsVdfParser.Parse(ShortcutsVdfWriter.Serialize([parsed])));
+        Assert.Equal("Updated", updated.SortAs);
+
+        var wrongType = Convert.FromHexString(
+            "0073686F72746375747300003000" +
+            "02736F727461730001000000" +
+            "080808");
+        Assert.Throws<InvalidDataException>(() => ShortcutsVdfParser.Parse(wrongType));
     }
 }

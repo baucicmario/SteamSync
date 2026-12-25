@@ -42,6 +42,32 @@ public class AppSettingsTests
     }
 
     [Fact]
+    public void SortUninstalledLast_DefaultsTrueWhenMissingAndPersistsFalse()
+    {
+        Assert.True(new AppSettings().SortUninstalledLast);
+        var legacy = JsonSerializer.Deserialize<AppSettings>("""{"SteamGridDbApiKey":"k"}""",
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.NotNull(legacy);
+        Assert.True(legacy.SortUninstalledLast);
+
+        var roundTrip = JsonSerializer.Deserialize<AppSettings>(
+            JsonSerializer.Serialize(new AppSettings { SortUninstalledLast = false }));
+        Assert.NotNull(roundTrip);
+        Assert.False(roundTrip.SortUninstalledLast);
+
+        var root = Directory.CreateTempSubdirectory("SteamSync-sort-settings-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "settings.json");
+            File.WriteAllText(path, """{"CustomScanDirectories":["relative"]}""");
+            var corrupt = new SettingsStore(path);
+            Assert.NotNull(corrupt.LoadError);
+            Assert.Throws<InvalidOperationException>(() => corrupt.Save(s => s.SortUninstalledLast = false));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void StaleSessionAndInvalidFoldersCannotReplaceSettings()
     {
         var root = Directory.CreateTempSubdirectory("SteamSync-settings-");

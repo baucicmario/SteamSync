@@ -212,6 +212,48 @@ public class SteamArtworkRefreshTests : IDisposable
         Assert.DoesNotContain("SetShortcutTags", expr);
     }
 
+    [Fact]
+    public async Task AddShortcutPassesSortAsWhenSet()
+    {
+        using var socket = new ScriptedSocket(("""{"id":1,"result":{"result":{"value":2147483649}}}""", WebSocketMessageType.Text, true));
+        var shortcut = new SteamShortcut
+        {
+            AppId = 0x80000005u, AppName = "Alpha", Exe = @"C:\Games\a.exe", SortAs = "zzzzzzzzz Alpha"
+        };
+        Assert.Equal(0x80000001u, await SteamArtworkRefresh.SendAddShortcutAsync(socket, 1, "1", shortcut, [], default));
+        var expr = JsonDocument.Parse(socket.Requests[0]).RootElement
+            .GetProperty("params").GetProperty("expression").GetString()!;
+        Assert.Contains("""const sortAs = "zzzzzzzzz Alpha";""", expr);
+        Assert.Contains("SetShortcutSortAs", expr);
+    }
+
+    [Fact]
+    public async Task SetShortcutSortAsProtocolGuardsAndEscapesInputs()
+    {
+        using var socket = new ScriptedSocket(("""{"id":1,"result":{"result":{"value":true}}}""", WebSocketMessageType.Text, true));
+        using var refresh = new SteamArtworkRefresh(_log, () => "1", connect: _ => Task.FromResult<WebSocket>(socket));
+        const string title = "Game \"A\"\\${test}";
+        const string sortAs = "zzzzzzzzz Game \"A\"\\${test}";
+
+        Assert.True(await refresh.SetShortcutSortAsAsync("1", 0x80000001u, title, sortAs, default));
+        var expr = JsonDocument.Parse(socket.Requests[0]).RootElement
+            .GetProperty("params").GetProperty("expression").GetString()!;
+        Assert.Contains("""const expectedProfile = "1";""", expr);
+        Assert.Contains("const expectedId = 2147483649;", expr);
+        Assert.Contains($"const expectedTitle = {JsonSerializer.Serialize(title)};", expr);
+        Assert.Contains($"const sortAs = {JsonSerializer.Serialize(sortAs)};", expr);
+        Assert.Contains("app.BIsShortcut() !== true", expr);
+        Assert.Contains("app.display_name !== expectedTitle", expr);
+        Assert.Contains("typeof apps?.SetShortcutSortAs !== \"function\"", expr);
+        Assert.Contains("await apps.SetShortcutSortAs(expectedId, sortAs)", expr);
+
+        Assert.False(await refresh.SetShortcutSortAsAsync("2", 0x80000001u, title, sortAs, default));
+        Assert.False(await refresh.SetShortcutSortAsAsync("1", 123u, title, sortAs, default));
+        Assert.False(await refresh.SetShortcutSortAsAsync("1", 0x80000001u, " ", sortAs, default));
+        Assert.False(await refresh.SetShortcutSortAsAsync("1", 0x80000001u, title, "bad\0sort", default));
+        Assert.Single(socket.Requests);
+    }
+
     [Theory]
     [InlineData("""{"id":1,"result":{"result":{"value":0}}}""", 0L)]
     [InlineData("""{"id":1,"result":{"result":{"value":2147483649}}}""", 2147483649L)]

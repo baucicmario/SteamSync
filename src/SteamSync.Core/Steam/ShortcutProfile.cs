@@ -24,7 +24,8 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
     private sealed record PlayCommand(string Exe, string StartDir, string Arguments);
     private sealed record Entry(string? Source = null, bool HiddenByUs = false, string? Title = null,
         string? Exe = null, string? StartDir = null, string? Arguments = null, uint? Vr = null,
-        PlayCommand? CustomPlay = null, bool AddedVrTag = false, string? Scope = null);
+        PlayCommand? CustomPlay = null, bool AddedVrTag = false, string? Scope = null,
+        string? SortAs = null);
 
     private sealed record Journal(string Before, string After, Dictionary<uint, Entry> Entries);
     private readonly string _state = path + ".steamsync.json";
@@ -50,7 +51,7 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
 
     public Changes Sync(IReadOnlyList<DetectedGame> games, bool includeUninstalled, ISteamProcess steam,
         CancellationToken token, Func<string, string?, bool>? isSourceEnabled = null,
-        SteamOwnership.Library? library = null) => WithProfileLock(() =>
+        SteamOwnership.Library? library = null, bool sortUninstalledLast = false) => WithProfileLock(() =>
         {
             var before = ShortcutsVdfWriter.ReadExisting(path);
             if (before == null && (File.Exists(path + ".bak") || File.Exists(_state)))
@@ -64,7 +65,7 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
                 if (steam.IsRunning()) throw new IOException("Steam is still saving live shortcuts.");
                 liveChanged = ReconcileLive(liveState, shortcuts);
             }
-            Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled, library);
+            Merge(shortcuts, games, includeUninstalled, token, isSourceEnabled, library, sortUninstalledLast);
             token.ThrowIfCancellationRequested();
 
             var changed = _changes.Added != 0 || _changes.Updated != 0 || _changes.Removed != 0;
@@ -201,7 +202,8 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
     }
 
     private void Merge(List<SteamShortcut> shortcuts, IReadOnlyList<DetectedGame> games, bool includeUninstalled,
-        CancellationToken token, Func<string, string?, bool>? isSourceEnabled, SteamOwnership.Library? library)
+        CancellationToken token, Func<string, string?, bool>? isSourceEnabled, SteamOwnership.Library? library,
+        bool sortUninstalledLast)
     {
         var byId = shortcuts.ToLookup(s => s.AppId);
         var candidates = games.ToLookup(g => g.SteamAppId != 0 || string.IsNullOrWhiteSpace(g.ExePath)
@@ -311,7 +313,7 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
             }
 
             var shortcut = existing ?? new SteamShortcut { AppId = id, Icon = game.IconPath ?? "", Tags = [SteamSyncTag] };
-            bool updated = Apply(shortcut, game, source, existing == null ? null : previous, existing == null);
+            bool updated = Apply(shortcut, game, source, existing == null ? null : previous, existing == null, sortUninstalledLast);
             if (existing == null) { shortcuts.Add(shortcut); _changes.Added++; }
             else if (updated) _changes.Updated++;
             if (existing == null || updated) _changes.ChangedAppIds.Add(requested);
@@ -397,7 +399,11 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
             game.LaunchArguments ?? "", (game.ManualVR ?? game.IsVR) ? 1u : 0u);
     }
 
-    private bool Apply(SteamShortcut sc, DetectedGame game, string? source, Entry? old, bool added)
+    private static string? DesiredSortAs(DetectedGame game, string displayTitle, bool sortUninstalledLast) =>
+        sortUninstalledLast && !game.IsInstalled && !string.IsNullOrWhiteSpace(displayTitle)
+            ? UninstalledSortPrefix + displayTitle : null;
+
+    private bool Apply(SteamShortcut sc, DetectedGame game, string? source, Entry? old, bool added, bool sortUninstalledLast)
     {
         bool changed = false;
         var desired = Desired(game, source ?? old?.Source);
@@ -463,8 +469,38 @@ internal sealed partial class ShortcutProfile(string path, Action<string, string
             ownsVrTag = false;
             changed = true;
         }
+        var sortBase = string.IsNullOrWhiteSpace(sc.AppName) ? game.Title : sc.AppName;
+        var desiredSortAs = DesiredSortAs(game, sortBase, sortUninstalledLast);
+        string? suppliedSortAs = old?.SortAs;
+        if (desiredSortAs != null)
+        {
+            if (sc.SortAs == desiredSortAs)
+            {
+                suppliedSortAs = desiredSortAs;
+            }
+            else if (added || string.IsNullOrEmpty(sc.SortAs) || sc.SortAs == old?.SortAs)
+            {
+                sc.SortAs = desiredSortAs;
+                suppliedSortAs = desiredSortAs;
+                changed = true;
+            }
+            else
+            {
+                suppliedSortAs = null;
+            }
+        }
+        else if (old?.SortAs != null && sc.SortAs == old.SortAs)
+        {
+            sc.SortAs = "";
+            suppliedSortAs = null;
+            changed = true;
+        }
+        else
+        {
+            suppliedSortAs = null;
+        }
         // Save our default separately from any command restored from Steam.
-        Save(sc.AppId, supplied with { AddedVrTag = ownsVrTag, Scope = ScopeOf(game) ?? old?.Scope });
+        Save(sc.AppId, supplied with { AddedVrTag = ownsVrTag, Scope = ScopeOf(game) ?? old?.Scope, SortAs = suppliedSortAs });
         return changed;
     }
 }

@@ -194,6 +194,9 @@ public partial class SettingsViewModel : ViewModelBase
     private string _steamGridDbApiKey = string.Empty;
 
     [ObservableProperty]
+    private bool _sortUninstalledLast = true;
+
+    [ObservableProperty]
     private bool _detectEpic = true;
 
     [ObservableProperty]
@@ -231,6 +234,7 @@ public partial class SettingsViewModel : ViewModelBase
         AutomationMessage = AutomationSummary();
         LiveArtworkMessage = LiveArtworkEnabled ? "Live refresh requested. Steam must start with debugging enabled." : "Live refresh is off.";
         AutoSyncMinutes = settings.AutoSyncMinutes;
+        SortUninstalledLast = settings.SortUninstalledLast;
         DetectEpic = settings.DetectEpic;
         DetectGog = settings.DetectGog;
         DetectUbisoft = settings.DetectUbisoft;
@@ -326,6 +330,7 @@ public partial class SettingsViewModel : ViewModelBase
             {
                 settings.SteamGridDbApiKey = SteamGridDbApiKey.Trim();
                 settings.AutoSyncMinutes = AutoSyncMinutes;
+                settings.SortUninstalledLast = SortUninstalledLast;
                 if (_pendingReviewPrompt is bool show) settings.ShowMatchReviewPrompt = show;
                 if (Profiles.Count != 0)
                     settings.SelectedProfiles = Profiles.Where(p => p.Selected).Select(p => p.Id).ToList();

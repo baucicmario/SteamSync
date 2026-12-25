@@ -602,6 +602,7 @@ public sealed class LiveShortcutTests : IDisposable, ISteamProcess
         var repaints = new List<(uint Id, int Slot)>();
         using var socket = new SteamArtworkRefreshTests.ScriptedSocket(
             ("""{"id":1,"result":{"result":{"value":true}}}""", WebSocketMessageType.Text, true),
+            ("""{"id":1,"result":{"result":{"value":true}}}""", WebSocketMessageType.Text, true),
             ("{\"id\":2,\"result\":{\"result\":{\"value\":" + newId + "}}}", WebSocketMessageType.Text, true));
         var workflow = new LibraryWorkflow(_root.FullName, _log, _fixture, this)
         {
@@ -614,6 +615,9 @@ public sealed class LiveShortcutTests : IDisposable, ISteamProcess
         _settings.Save(s => s.IncludeUninstalledGames = true);
         var beforeSync = await workflow.SyncAsync(_settings.Current, false, default);
         Assert.Empty(beforeSync.Errors);
+        Assert.Contains("Steam updated sort order for 1 live shortcut.", beforeSync.LiveShortcutMessage);
+        Assert.Single(socket.Requests);
+        Assert.Contains("SetShortcutSortAs", socket.Requests[0]);
         var grid = SteamPathResolver.GetGridPath("1", _root.FullName)!;
         var posterPath = Directory.GetFiles(grid, $"{Actual}p.*").Single();
         var bwBytes = File.ReadAllBytes(posterPath);
@@ -633,10 +637,10 @@ public sealed class LiveShortcutTests : IDisposable, ISteamProcess
         var liveMsg = await workflow.TryAddDetectedAsync(_settings.Current, default);
         Assert.Contains("Steam removed 1 live shortcut", liveMsg);
         Assert.Contains("Steam added 1 live shortcut", liveMsg);
-        Assert.Equal(2, socket.Requests.Count);
-        Assert.Contains("RemoveShortcut", socket.Requests[0]);
-        Assert.Contains("AddShortcut", socket.Requests[1]);
-        Assert.Contains("new Set([])", socket.Requests[1]);
+        Assert.Equal(3, socket.Requests.Count);
+        Assert.Contains("RemoveShortcut", socket.Requests[1]);
+        Assert.Contains("AddShortcut", socket.Requests[2]);
+        Assert.Contains("new Set([])", socket.Requests[2]);
 
         var artMsg = await workflow.SyncLiveArtworkAsync(_settings.Current, default, enrich: true);
         Assert.Contains("artwork file", artMsg);
@@ -759,5 +763,61 @@ public sealed class LiveShortcutTests : IDisposable, ISteamProcess
         Assert.Contains("CustomLauncher.exe", final.Exe);
         Assert.Equal("-skip", final.LaunchOptions);
         Assert.Contains("Installed", final.Tags);
+    }
+
+    [Fact]
+    public void ApplyLiveSortAsRespectsOwnershipHiddenRenamedAndUnsupportedCalls()
+    {
+        var game = SeedCommittedGreyedOut("Uninstalled");
+        var calls = new List<(uint Id, string Title, string SortAs)>();
+        var profile = new ShortcutProfile(_path);
+
+        // 1. Sets sortas when empty
+        var res = profile.ApplyLiveSortAs([game], true, (id, title, sortAs, _) =>
+        {
+            calls.Add((id, title, sortAs));
+            return Task.FromResult(true);
+        }, (_, _) => true, default);
+        Assert.Equal(1, res.Updated);
+        Assert.Null(res.Reason);
+        Assert.Equal([(Actual, game.Title, "zzzzzzzzz " + game.Title)], calls);
+
+        // 2. Clears owned sortas when toggled off
+        var vdf = ShortcutsVdfParser.Parse(_path);
+        vdf[0].SortAs = "zzzzzzzzz " + game.Title;
+        ShortcutsVdfWriter.Write(_path, vdf);
+        var journalText = File.ReadAllText(_path + ".steamsync.json");
+        var journalDoc = System.Text.Json.Nodes.JsonNode.Parse(journalText)!.AsObject();
+        journalDoc["Entries"]![Actual.ToString()]!["SortAs"] = "zzzzzzzzz " + game.Title;
+        File.WriteAllText(_path + ".steamsync.json", journalDoc.ToJsonString());
+        calls.Clear();
+        Assert.Equal(1, profile.ApplyLiveSortAs([game], false, (id, title, sortAs, _) =>
+        {
+            calls.Add((id, title, sortAs));
+            return Task.FromResult(true);
+        }, (_, _) => true, default).Updated);
+        Assert.Equal([(Actual, game.Title, "")], calls);
+
+        // 3. Leaves user-modified sortas, hidden, and renamed shortcuts untouched
+        calls.Clear();
+        vdf[0].SortAs = "Custom Sort";
+        ShortcutsVdfWriter.Write(_path, vdf);
+        Assert.Equal(0, profile.ApplyLiveSortAs([game], true, (id, title, sortAs, _) =>
+        {
+            calls.Add((id, title, sortAs));
+            return Task.FromResult(true);
+        }, (_, _) => true, default).Updated);
+        Assert.Empty(calls);
+
+        SeedCommittedGreyedOut("Uninstalled", manualHidden: true);
+        Assert.Equal(0, profile.ApplyLiveSortAs([game], true, (_, _, _, _) => Task.FromResult(true), (_, _) => true, default).Updated);
+        SeedCommittedGreyedOut("Uninstalled", steamTitle: "Renamed");
+        Assert.Equal(0, profile.ApplyLiveSortAs([game], true, (_, _, _, _) => Task.FromResult(true), (_, _) => true, default).Updated);
+
+        // 4. Stops cleanly when SetShortcutSortAs returns false
+        SeedCommittedGreyedOut("Uninstalled");
+        var unsupported = profile.ApplyLiveSortAs([game], true, (_, _, _, _) => Task.FromResult(false), (_, _) => true, default);
+        Assert.Equal(0, unsupported.Updated);
+        Assert.Contains("SetShortcutSortAs", unsupported.Reason);
     }
 }

@@ -56,6 +56,7 @@ public sealed class SteamShortcut
     public string DevKitGameId { get => Text("DevkitGameID"); set => Fields["DevkitGameID"] = value; }
     public uint DevKitOverrideAppId { get => Number("DevkitOverrideAppID"); set => Fields["DevkitOverrideAppID"] = value; }
     public uint LastPlayTime { get => Number("LastPlayTime"); set => Fields["LastPlayTime"] = value; }
+    public string SortAs { get => Text("sortas"); set => Fields["sortas"] = value; }
     public List<string> Tags { get; set; } = [];
     public bool IsManagedBySteamSync => Tags.Contains("SteamSync");
 }

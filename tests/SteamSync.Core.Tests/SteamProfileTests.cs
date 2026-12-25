@@ -523,6 +523,78 @@ public sealed class SteamProfileTests : IDisposable
         Assert.False(Directory.Exists(grid));
     }
 
+    [Fact]
+    public async Task SortUninstalledLast_ManagesSortAsWithoutChangingDisplayTitleOrManualEdits()
+    {
+        var installed = Game(100);
+        installed.Title = "Zelda";
+        var uninstalledA = Game(101);
+        uninstalledA.Title = "Alpha";
+        uninstalledA.IsInstalled = false;
+        var installingB = Game(102);
+        installingB.Title = "Beta";
+        installingB.IsInstalled = false;
+        installingB.IsInstalling = true;
+        var games = new[] { installed, uninstalledA, installingB };
+
+        // Initial closed sync with sort enabled
+        var first = await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true);
+        Assert.Empty(first.Errors);
+        Assert.Equal(1, first.FilesWritten);
+        var entries = ShortcutsVdfParser.Parse(Vdf()).ToDictionary(s => s.AppId);
+        Assert.Equal("Zelda", entries[100].AppName);
+        Assert.Equal("", entries[100].SortAs);
+        Assert.DoesNotContain("sortas", System.Text.Encoding.UTF8.GetString(ShortcutsVdfWriter.Serialize([entries[100]])), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Alpha", entries[101].AppName);
+        Assert.Equal("zzzzzzzzz Alpha", entries[101].SortAs);
+        Assert.Equal("Beta", entries[102].AppName);
+        Assert.Equal("zzzzzzzzz Beta", entries[102].SortAs);
+        // Verify sort order: installed first, uninstalled alphabetical underneath
+        var ordered = entries.Values.OrderBy(s => string.IsNullOrEmpty(s.SortAs) ? s.AppName : s.SortAs, StringComparer.OrdinalIgnoreCase)
+            .Select(s => s.AppName).ToArray();
+        Assert.Equal(["Zelda", "Alpha", "Beta"], ordered);
+
+        // Warm sync is a no-op
+        Assert.Equal(0, (await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true)).FilesWritten);
+
+        // Rename updates owned sortas; manual Steam edit protects Beta from overwrite/clear
+        uninstalledA.Title = "Alpha Remastered";
+        var edited = ShortcutsVdfParser.Parse(Vdf());
+        edited.Single(s => s.AppId == 102).SortAs = "01 - My Beta";
+        ShortcutsVdfWriter.Write(Vdf(), edited);
+        var second = await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true);
+        Assert.Empty(second.Errors);
+        entries = ShortcutsVdfParser.Parse(Vdf()).ToDictionary(s => s.AppId);
+        Assert.Equal("zzzzzzzzz Alpha Remastered", entries[101].SortAs);
+        Assert.Equal("01 - My Beta", entries[102].SortAs);
+
+        // If Steam strips sortas from VDF, next sync re-applies it
+        edited = ShortcutsVdfParser.Parse(Vdf());
+        edited.Single(s => s.AppId == 101).SortAs = "";
+        ShortcutsVdfWriter.Write(Vdf(), edited);
+        await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true);
+        Assert.Equal("zzzzzzzzz Alpha Remastered", ShortcutsVdfParser.Parse(Vdf()).Single(s => s.AppId == 101).SortAs);
+
+        // Installing clears owned sortas; manual sortas stays untouched
+        uninstalledA.IsInstalled = true;
+        installingB.IsInstalled = true;
+        installingB.IsInstalling = false;
+        await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true);
+        entries = ShortcutsVdfParser.Parse(Vdf()).ToDictionary(s => s.AppId);
+        Assert.Equal("", entries[101].SortAs);
+        Assert.Equal("01 - My Beta", entries[102].SortAs);
+
+        // Toggle off clears owned sortas on uninstalled shortcuts without touching manual ones
+        uninstalledA.IsInstalled = false;
+        await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: true);
+        Assert.Equal("zzzzzzzzz Alpha Remastered", ShortcutsVdfParser.Parse(Vdf()).Single(s => s.AppId == 101).SortAs);
+        await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: false);
+        entries = ShortcutsVdfParser.Parse(Vdf()).ToDictionary(s => s.AppId);
+        Assert.Equal("", entries[101].SortAs);
+        Assert.Equal("01 - My Beta", entries[102].SortAs);
+        Assert.Equal(0, (await _injector.SyncAsync(games, ["1"], true, sortUninstalledLast: false)).FilesWritten);
+    }
+
     private sealed class FakeClient : ISteamProcess
     {
         public int Launches;

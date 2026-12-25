@@ -379,6 +379,72 @@ internal sealed partial class ShortcutProfile
         return (added, reason);
     });
 
+    internal (int Updated, string? Reason) ApplyLiveSortAs(IReadOnlyList<DetectedGame> games,
+        bool sortUninstalledLast, Func<uint, string, string, CancellationToken, Task<bool>> setSortAs,
+        Func<string, string?, bool> isSourceEnabled, CancellationToken ct) =>
+        WithProfileLock<(int, string?)>(() =>
+    {
+        if (ShortcutsVdfWriter.ReadExisting(_pending) != null || File.Exists(path + ".steamsync.displaced"))
+            throw new IOException("Pending shortcut recovery.");
+        var bytes = ShortcutsVdfWriter.ReadExisting(path);
+        if (bytes == null) return (0, null);
+        var byId = ShortcutsVdfParser.Parse(bytes).ToLookup(sc => sc.AppId);
+        var entries = ReadJournal(_state)?.Entries ?? [];
+        var state = ReadLive();
+        var removedIds = RemovedIds(state);
+        var activeEntries = entries.Where(e => !removedIds.Contains(e.Key))
+            .ToDictionary(e => e.Key, e => e.Value);
+        var present = PresentSources(activeEntries, byId);
+        int updated = 0;
+        string? reason = null;
+        foreach (var game in games)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!game.IsSelected || string.IsNullOrWhiteSpace(game.SourceId)) continue;
+            string source = SourceOf(game);
+            if (state.Adds.Any(r => string.Equals(r.Target.Source, source, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var matches = present[source].ToList();
+            if (matches.Count != 1) continue;
+            uint id = matches[0];
+            if (id < 0x80000000 || byId[id].Count() != 1) continue;
+            var sc = byId[id].First();
+            var owner = activeEntries[id];
+            if (!sc.IsManagedBySteamSync || sc.IsHidden ||
+                string.IsNullOrWhiteSpace(owner.Source) || !isSourceEnabled(owner.Source, owner.Scope) ||
+                string.IsNullOrWhiteSpace(owner.Title) || sc.AppName != owner.Title)
+                continue;
+
+            string? target = null;
+            if (IsUninstalledShortcut(sc) && !game.IsInstalled)
+            {
+                var desired = DesiredSortAs(game, sc.AppName, sortUninstalledLast);
+                if (desired != null)
+                {
+                    if (sc.SortAs != desired && (string.IsNullOrEmpty(sc.SortAs) || sc.SortAs == owner.SortAs))
+                        target = desired;
+                }
+                else if (owner.SortAs != null && sc.SortAs == owner.SortAs)
+                {
+                    target = "";
+                }
+            }
+            else if (game.IsInstalled && sc.Tags.Contains(InstalledTag) &&
+                     owner.SortAs != null && sc.SortAs == owner.SortAs)
+            {
+                target = "";
+            }
+            if (target == null || target.Contains('\0')) continue;
+            if (!setSortAs(id, owner.Title, target, ct).GetAwaiter().GetResult())
+            {
+                reason = "Steam debugger unavailable, profile changed or SetShortcutSortAs unsupported";
+                break;
+            }
+            updated++;
+        }
+        return (updated, reason);
+    });
+
     private bool ReconcileLive(LiveState state, List<SteamShortcut> shortcuts)
     {
         bool changed = false;

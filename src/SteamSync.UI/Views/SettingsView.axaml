@@ -56,6 +56,17 @@
       <TextBlock Text="Experimental. On creates .cef-enable-remote-debugging in the Steam folder. Off leaves existing or modified markers untouched. Exit Steam to close an active debugger."
                  TextWrapping="Wrap" Foreground="#b8b8c5" FontSize="13" Margin="4,-8,4,0"/>
 
+      <!-- Steam Library -->
+      <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
+        <StackPanel Spacing="8">
+          <TextBlock Text="Steam Library" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
+          <CheckBox IsChecked="{Binding SortUninstalledLast, Mode=TwoWay}"
+                    Content="Sort uninstalled games at the bottom of Steam"/>
+          <TextBlock Text="Uses Steam's custom sort title (sortas) with a &quot;zzzzzzzzz &quot; prefix so uninstalled shortcuts appear alphabetically below installed games without changing display names. Applies on Sync (and live when enabled)."
+                     Foreground="#b8b8c5" FontSize="13" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+
       <!-- API Keys -->
       <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
         <StackPanel Spacing="10">

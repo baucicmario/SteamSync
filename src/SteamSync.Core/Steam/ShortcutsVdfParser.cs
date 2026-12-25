@@ -56,8 +56,10 @@ public static class ShortcutsVdfParser
             while (Next() is var type && type != 8)
             {
                 var key = Text();
-                if (Schema.Fields.TryGetValue(key, out var expected))
+                if (Schema.Fields.TryGetValue(key, out var expected) ||
+                    string.Equals(key, "sortas", StringComparison.OrdinalIgnoreCase))
                 {
+                    expected ??= "";
                     if ((expected is uint && type != 2) || (expected is string && type != 1)
                         || (expected is List<string> && type != 0))
                         throw new InvalidDataException($"Invalid field type for {key}.");

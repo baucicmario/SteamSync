@@ -11,23 +11,24 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
     public const string SteamSyncTag = "SteamSync";
     public const string InstalledTag = "Installed";
     public const string UninstalledTag = "Uninstalled";
+    public const string UninstalledSortPrefix = "zzzzzzzzz ";
     private readonly SyncLogger _logger = logger ?? new SyncLogger(false);
 
     public Task<SyncResult> SyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
         bool includeUninstalled, CancellationToken cancellationToken = default,
-        Func<string, string?, bool>? isSourceEnabled = null) =>
-        RunAsync(games, profileIds, includeUninstalled, false, cancellationToken, null, isSourceEnabled);
+        Func<string, string?, bool>? isSourceEnabled = null, bool sortUninstalledLast = false) =>
+        RunAsync(games, profileIds, includeUninstalled, false, cancellationToken, null, isSourceEnabled, sortUninstalledLast);
 
     public Task<SyncResult> ForceSyncAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
         bool includeUninstalled, CancellationToken cancellationToken = default,
         Func<SyncResult, CancellationToken, Task>? beforeRestart = null,
-        Func<string, string?, bool>? isSourceEnabled = null) =>
-        RunAsync(games, profileIds, includeUninstalled, true, cancellationToken, beforeRestart, isSourceEnabled);
+        Func<string, string?, bool>? isSourceEnabled = null, bool sortUninstalledLast = false) =>
+        RunAsync(games, profileIds, includeUninstalled, true, cancellationToken, beforeRestart, isSourceEnabled, sortUninstalledLast);
 
     private Task<SyncResult> RunAsync(IReadOnlyList<DetectedGame> games, IReadOnlyList<string> profileIds,
         bool includeUninstalled, bool force, CancellationToken token,
         Func<SyncResult, CancellationToken, Task>? beforeRestart,
-        Func<string, string?, bool>? isSourceEnabled) => Task.Run(async () =>
+        Func<string, string?, bool>? isSourceEnabled, bool sortUninstalledLast) => Task.Run(async () =>
     {
         var result = new SyncResult();
         var root = steamRoot ?? SteamPathResolver.GetSteamInstallPath();
@@ -87,7 +88,7 @@ public sealed class SteamInjectorService(SyncLogger? logger = null, string? stea
                 {
                     var profile = new ShortcutProfile(path);
                     var updates = profile.Sync(games, includeUninstalled, steam, token, isSourceEnabled,
-                        libraries.GetValueOrDefault(id));
+                        libraries.GetValueOrDefault(id), sortUninstalledLast);
                     result.NativeAppIds.Add(id, updates.Native);
                     if (updates.Native.Count > 0)
                         result.Messages.Add($"Steam profile {id}: skipped {updates.Native.Count} games already owned on Steam.");
