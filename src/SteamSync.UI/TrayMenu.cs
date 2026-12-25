@@ -15,7 +15,10 @@ internal sealed class TrayMenu : IDisposable
     private readonly Action _sync;
     private readonly Action<bool> _pause;
     private readonly Action _exit;
+    private readonly Action _openUpdate;
+    private readonly NativeMenu _menu;
     private readonly NativeMenuItem _openItem;
+    private readonly NativeMenuItem _updateItem;
     private readonly NativeMenuItem _syncItem;
     private readonly NativeMenuItem _pauseItem;
     private readonly NativeMenuItem _exitItem;
@@ -23,9 +26,10 @@ internal sealed class TrayMenu : IDisposable
     private readonly TrayIcons? _registeredIcons;
 
     private bool _paused;
+    private bool _updateShown;
     private bool _disposed;
 
-    public TrayMenu(Action open, Action sync, Action<bool> pause, Action exit)
+    public TrayMenu(Action open, Action sync, Action<bool> pause, Action exit, Action? openUpdate = null)
     {
         ArgumentNullException.ThrowIfNull(open);
         ArgumentNullException.ThrowIfNull(sync);
@@ -36,31 +40,34 @@ internal sealed class TrayMenu : IDisposable
         _sync = sync;
         _pause = pause;
         _exit = exit;
+        _openUpdate = openUpdate ?? open;
 
         var icon = LoadIcon();
 
         _openItem = new NativeMenuItem("Open");
+        _updateItem = new NativeMenuItem("Update Available");
         _syncItem = new NativeMenuItem("Sync Now");
         _pauseItem = new NativeMenuItem(PauseText);
         _exitItem = new NativeMenuItem("Exit");
 
         _openItem.Click += OnOpenClick;
+        _updateItem.Click += OnUpdateClick;
         _syncItem.Click += OnSyncClick;
         _pauseItem.Click += OnPauseClick;
         _exitItem.Click += OnExitClick;
 
-        var menu = new NativeMenu();
-        menu.Items.Add(_openItem);
-        menu.Items.Add(_syncItem);
-        menu.Items.Add(_pauseItem);
-        menu.Items.Add(new NativeMenuItemSeparator());
-        menu.Items.Add(_exitItem);
+        _menu = new NativeMenu();
+        _menu.Items.Add(_openItem);
+        _menu.Items.Add(_syncItem);
+        _menu.Items.Add(_pauseItem);
+        _menu.Items.Add(new NativeMenuItemSeparator());
+        _menu.Items.Add(_exitItem);
 
         _trayIcon = new TrayIcon
         {
             Icon = icon,
             ToolTipText = "SteamSync",
-            Menu = menu,
+            Menu = _menu,
             IsVisible = true,
         };
         _trayIcon.Clicked += OnClicked;
@@ -79,6 +86,29 @@ internal sealed class TrayMenu : IDisposable
         }
     }
 
+    public void SetUpdateAvailable(string? version)
+    {
+        if (_disposed) return;
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            if (_updateShown)
+            {
+                _menu.Items.Remove(_updateItem);
+                _updateShown = false;
+            }
+            _trayIcon.ToolTipText = "SteamSync";
+            return;
+        }
+
+        _updateItem.Header = $"Update v{version} Available...";
+        if (!_updateShown)
+        {
+            _menu.Items.Insert(1, _updateItem);
+            _updateShown = true;
+        }
+        _trayIcon.ToolTipText = $"SteamSync — Update v{version} available";
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -91,6 +121,7 @@ internal sealed class TrayMenu : IDisposable
         _trayIcon.IsVisible = false;
         _trayIcon.Clicked -= OnClicked;
         _openItem.Click -= OnOpenClick;
+        _updateItem.Click -= OnUpdateClick;
         _syncItem.Click -= OnSyncClick;
         _pauseItem.Click -= OnPauseClick;
         _exitItem.Click -= OnExitClick;
@@ -118,6 +149,14 @@ internal sealed class TrayMenu : IDisposable
         if (!_disposed)
         {
             _open();
+        }
+    }
+
+    private void OnUpdateClick(object? sender, EventArgs e)
+    {
+        if (!_disposed)
+        {
+            _openUpdate();
         }
     }
 

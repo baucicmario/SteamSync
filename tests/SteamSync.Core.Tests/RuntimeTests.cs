@@ -59,6 +59,10 @@ public sealed class RuntimeTests
                 Assert.NotNull(settingsView.FindControl<ListBox>("LauncherPriorityList"));
                 Assert.Single(settingsView.GetLogicalDescendants().OfType<CheckBox>(),
                     c => c.Content as string == "Sort uninstalled games at the bottom of Steam");
+                Assert.Single(settingsView.GetLogicalDescendants().OfType<CheckBox>(),
+                    c => c.Content as string == "Automatically check for updates");
+                Assert.Single(settingsView.GetLogicalDescendants().OfType<Button>(),
+                    b => b.Content as string == "Check for Updates");
                 using var handler = new SearchHandler();
                 var media = new MediaService("fixture", Path.GetTempPath(), new SyncLogger(false), handler);
                 var vm = new FixMatchViewModel(new DetectedGame { Title = "Fixture" }, media);

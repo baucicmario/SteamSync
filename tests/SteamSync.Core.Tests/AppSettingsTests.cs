@@ -39,6 +39,17 @@ public class AppSettingsTests
 
         Assert.NotNull(deserialized);
         Assert.False(deserialized.IncludeUninstalledGames);
+        Assert.True(deserialized.AutoCheckUpdates);
+    }
+
+    [Fact]
+    public void AutoCheckUpdates_DefaultsTrueAndPersistsFalse()
+    {
+        Assert.True(new AppSettings().AutoCheckUpdates);
+        var roundTrip = JsonSerializer.Deserialize<AppSettings>(
+            JsonSerializer.Serialize(new AppSettings { AutoCheckUpdates = false }));
+        Assert.NotNull(roundTrip);
+        Assert.False(roundTrip.AutoCheckUpdates);
     }
 
     [Fact]

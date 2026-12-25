@@ -44,12 +44,21 @@ public partial class App : Application
                 finally { Dispatcher.UIThread.Post(() => desktop.Shutdown()); }
             }
 
+            vm.RequestExit = Exit;
+            vm.UpdateAvailableChanged += version =>
+                Dispatcher.UIThread.Post(() => _tray?.SetUpdateAvailable(version));
+
             try
             {
                 _tray = new TrayMenu(OpenWindow, () =>
                 {
                     if (!_exiting) vm.SyncNow();
-                }, vm.PauseMonitoring, Exit);
+                }, vm.PauseMonitoring, Exit, () =>
+                {
+                    if (_exiting) return;
+                    vm.ShowUpdateBanner();
+                    OpenWindow();
+                });
             }
             catch (Exception ex) { vm.ReportTrayError(ex); }
             desktop.Exit += (_, _) => _tray?.Dispose();

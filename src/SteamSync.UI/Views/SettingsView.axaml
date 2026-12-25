@@ -188,6 +188,39 @@
         </StackPanel>
       </Border>
 
+      <Border Background="#1f1f24" Padding="18" CornerRadius="8" BorderThickness="1" BorderBrush="#2e2e38">
+        <StackPanel Spacing="10">
+          <TextBlock Text="Updates" FontWeight="SemiBold" FontSize="15" Foreground="White"/>
+          <TextBlock Text="{Binding CurrentVersionText, StringFormat='Current version: {0}'}" Foreground="#b8b8c5"/>
+          <CheckBox IsChecked="{Binding AutoCheckUpdates, Mode=TwoWay}"
+                    IsEnabled="{Binding CanSaveDuringSync}"
+                    Content="Automatically check for updates"/>
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Content="Check for Updates"
+                    Command="{Binding CheckForUpdatesCommand}"
+                    Background="#2d2d36"
+                    Foreground="White"
+                    CornerRadius="6"
+                    Padding="14,7"/>
+            <Button Content="{Binding UpdateVersionText, StringFormat='Install v{0}'}"
+                    Command="{Binding InstallUpdateCommand}"
+                    IsVisible="{Binding HasUpdate}"
+                    Background="#3b82f6"
+                    Foreground="White"
+                    CornerRadius="6"
+                    Padding="14,7"
+                    FontWeight="SemiBold"/>
+            <HyperlinkButton Content="Release Notes"
+                             NavigateUri="{Binding UpdateReleaseUrl}"
+                             IsVisible="{Binding HasUpdate}"
+                             VerticalAlignment="Center"/>
+          </StackPanel>
+          <TextBlock Text="{Binding UpdateStatusMessage}" TextWrapping="Wrap" Foreground="#a8cbff"/>
+          <TextBlock Text="Checks public GitHub Releases on startup and every 24 hours. The switch saves immediately."
+                     Foreground="#9e9ea8" FontSize="13" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+
       <!-- Save -->
       <StackPanel Orientation="Horizontal" Spacing="16" Margin="0,4,0,0">
         <Button Command="{Binding SaveSettingsCommand}" Content="Save Settings" Classes="accent" Padding="20,10" CornerRadius="6" FontWeight="SemiBold"/>

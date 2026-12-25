@@ -66,8 +66,13 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldLaunchAfterUpdate
 
 [Code]
+function ShouldLaunchAfterUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:LAUNCHAFTERUPDATE|0}') = '1';
+end;
 function TryParsePart(const Text: string; out Value: Integer): Boolean;
 begin
   Value := StrToIntDef(Text, -1);

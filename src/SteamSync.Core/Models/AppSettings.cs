@@ -33,6 +33,8 @@ public class AppSettings
     public bool IncludeUninstalledGames { get; set; }
     /// <summary>Whether to push uninstalled non-Steam shortcuts to the bottom of Steam's alphabetical list via sortas.</summary>
     public bool SortUninstalledLast { get; set; } = true;
+    /// <summary>Whether to automatically check GitHub Releases for app updates.</summary>
+    public bool AutoCheckUpdates { get; set; } = true;
     public bool ShowMatchReviewPrompt { get; set; } = true;
 
     /// <summary>Returns a complete, duplicate-free launcher priority list preserving configured ordering.</summary>

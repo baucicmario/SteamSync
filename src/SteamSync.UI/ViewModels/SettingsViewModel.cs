@@ -17,6 +17,56 @@ public partial class SettingsViewModel : ViewModelBase
     private readonly SettingsStore _store;
     public event Action? Saved;
     internal event Action<bool>? WatchChanged;
+    internal event Action? AutoCheckUpdatesChanged;
+    internal Func<Task>? CheckForUpdatesAction { get; set; }
+    internal Func<Task>? InstallUpdateAction { get; set; }
+
+    [ObservableProperty] private string _currentVersionText = "v1.0.0";
+    [ObservableProperty] private string _updateStatusMessage = "";
+    [ObservableProperty] private string _updateVersionText = "";
+    [ObservableProperty] private Uri _updateReleaseUrl = new(SteamSync.Core.Updates.AppUpdater.ReleasesPageUrl);
+    [ObservableProperty] private bool _hasUpdate;
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CheckForUpdatesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InstallUpdateCommand))]
+    private bool _isCheckingForUpdates;
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(CheckForUpdatesCommand))]
+    [NotifyCanExecuteChangedFor(nameof(InstallUpdateCommand))]
+    private bool _isDownloadingUpdate;
+
+    public bool AutoCheckUpdates
+    {
+        get => _store.Current.AutoCheckUpdates;
+        set
+        {
+            if (value == AutoCheckUpdates) return;
+            if (SaveSwitch(s => s.AutoCheckUpdates = value, out var error))
+            {
+                UpdateStatusMessage = value
+                    ? "Automatic update checks are on."
+                    : "Automatic update checks are off.";
+                AutoCheckUpdatesChanged?.Invoke();
+            }
+            else UpdateStatusMessage = error;
+            OnPropertyChanged();
+        }
+    }
+
+    private bool CanCheckForUpdates() => !IsCheckingForUpdates && !IsDownloadingUpdate;
+
+    [RelayCommand(CanExecute = nameof(CanCheckForUpdates))]
+    private Task CheckForUpdatesAsync()
+        => CheckForUpdatesAction?.Invoke() ?? Task.CompletedTask;
+
+    private bool CanInstallUpdate() => HasUpdate && !IsCheckingForUpdates && !IsDownloadingUpdate;
+
+    [RelayCommand(CanExecute = nameof(CanInstallUpdate))]
+    private Task InstallUpdateAsync()
+        => InstallUpdateAction?.Invoke() ?? Task.CompletedTask;
+
+    partial void OnHasUpdateChanged(bool value) => InstallUpdateCommand.NotifyCanExecuteChanged();
+
     [ObservableProperty] private bool _watchChanges;
     partial void OnWatchChangesChanged(bool value) => WatchChanged?.Invoke(value);
     private bool _startWithWindows;

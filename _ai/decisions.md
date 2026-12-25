@@ -63,6 +63,10 @@ CONFIRMED owner requested detection-time additions without a separate sync, comp
 
 - **2026-12-25 · APPROVED by owner.** Add `AppSettings.SortUninstalledLast` (default `true`, toggleable in Settings → `Steam Library`, Steam only). Use `sortas` (`"zzzzzzzzz " + displayTitle`) in `shortcuts.vdf` without changing `AppName`, plus guarded `SteamClient.Apps.SetShortcutSortAs` during live syncs/adds. Parse `sortas` as a string (preserving original key casing, omitted when unset) and track `Entry.SortAs` in `.steamsync.json` so manual user sort titles are never overwritten or cleared. Steam client persistence of `sortas`/`SetShortcutSortAs` remains `NOT_VERIFIED` pending live testing.
 
+### DEC-016 - GitHub Releases auto-updater
+
+- **2026-12-25 · APPROVED by owner.** Target public `baucicmario/SteamSync` GitHub Releases (no auth token, zero new NuGet packages) built by `.github/workflows/release.yml` on `v*` tags attaching `SteamSync-Setup.exe` + `SHA256SUMS.txt`. Keep version at `1.0.0` until bumped. Add `AppSettings.AutoCheckUpdates` (default `true`, saved immediately in Settings → `Updates`). Check on non-blocking startup (5 s delay), every 24h while running/in tray, and manually. Enforce HTTPS + GitHub host allowlisting across redirects, verify SHA-256 + `MZ` PE header before launching, surface an in-app banner (with release summary/link) plus a tray menu item (no native Windows toasts), guard against restarting while a sync is busy, and invoke `SteamSync-Setup.exe /SILENT /NORESTART /CLOSEAPPLICATIONS /LAUNCHAFTERUPDATE=1` followed by clean shutdown (`vm.ShutdownAsync()`). `installer/SteamSync.iss` relaunches only when `LAUNCHAFTERUPDATE=1` on silent runs.
+
 ## OBSERVED — Existing Product Architecture Choices
 
 - **Stage 1 concurrency:** [GameRepository](../src/SteamSync.Core/Data/GameRepository.cs) compares detached row snapshots across connections. Save edits against the loaded object and reload after conflicts. [ShortcutProfile](../src/SteamSync.Core/Steam/ShortcutProfile.cs) keeps ownership and recovery state per profile. A conflicting replacement requires review before further writes.

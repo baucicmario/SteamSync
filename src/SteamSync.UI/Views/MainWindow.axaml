@@ -65,15 +65,69 @@
 
                 <!-- Sidebar Footer -->
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" Margin="0,0,0,4">
-                    <TextBlock Text="SteamSync v1.0" FontSize="11" Foreground="#555562"/>
+                    <TextBlock Text="{Binding AppVersionText}" FontSize="11" Foreground="#555562"/>
                 </StackPanel>
             </Grid>
         </Border>
 
         <!-- Main Content Area -->
-        <Border Grid.Column="1" Padding="20,16" Background="#18181b">
-            <ContentControl Content="{Binding CurrentPage}" />
-        </Border>
+        <Grid Grid.Column="1" RowDefinitions="Auto, *" Background="#18181b">
+            <Border Grid.Row="0"
+                    IsVisible="{Binding IsUpdateBannerVisible}"
+                    Background="#1e293b"
+                    BorderThickness="0,0,0,1"
+                    BorderBrush="#3b82f6"
+                    Padding="18,12">
+                <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding UpdateTitle}" FontWeight="SemiBold" Foreground="White"/>
+                            <TextBlock Text="{Binding UpdateSummary}"
+                                       IsVisible="{Binding HasUpdateSummary}"
+                                       Foreground="#cbd5e1"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       MaxLines="2"/>
+                        </StackPanel>
+                        <HyperlinkButton Grid.Column="1"
+                                         Content="Release Notes"
+                                         NavigateUri="{Binding UpdateReleaseUrl}"
+                                         VerticalAlignment="Center"/>
+                        <Button Grid.Column="2"
+                                Content="{Binding UpdateButtonText}"
+                                Command="{Binding InstallUpdateCommand}"
+                                Background="#3b82f6"
+                                Foreground="White"
+                                CornerRadius="6"
+                                Padding="14,6"
+                                FontWeight="SemiBold"
+                                VerticalAlignment="Center"/>
+                        <Button Grid.Column="3"
+                                Content="Dismiss"
+                                Command="{Binding DismissUpdateBannerCommand}"
+                                Background="Transparent"
+                                Foreground="#cbd5e1"
+                                CornerRadius="6"
+                                Padding="10,6"
+                                VerticalAlignment="Center"/>
+                    </Grid>
+                    <ProgressBar IsVisible="{Binding IsDownloadingUpdate}"
+                                 Minimum="0"
+                                 Maximum="100"
+                                 Value="{Binding UpdateDownloadPercent}"
+                                 Height="4"/>
+                    <TextBlock Text="{Binding UpdateStatusMessage}"
+                               IsVisible="{Binding HasUpdateStatusMessage}"
+                               Foreground="#93c5fd"
+                               FontSize="12"
+                               TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="1" Padding="20,16">
+                <ContentControl Content="{Binding CurrentPage}" />
+            </Border>
+        </Grid>
     </Grid>
 
 </Window>
