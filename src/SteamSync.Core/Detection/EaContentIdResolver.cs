@@ -50,6 +50,10 @@ public static class EaContentIdResolver
 
     internal static string? KnownLicenseTitle(string id) => LicenseTitles.GetValueOrDefault(id);
 
+    // True when a known offer shares its content ID with another edition and must stay distinct.
+    internal static bool IsSharedLicenseOffer(string id) =>
+        KnownOfferToContentIdMap.TryGetValue(id, out var item) && !LicenseTitles.ContainsKey(item.ContentId);
+
     // Keep distinct offers when a shared license ID cannot distinguish editions.
     internal static string ProductId(string id) =>
         KnownOfferToContentIdMap.TryGetValue(id, out var item) && LicenseTitles.ContainsKey(item.ContentId)

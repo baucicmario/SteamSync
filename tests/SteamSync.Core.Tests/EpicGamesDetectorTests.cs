@@ -297,4 +297,112 @@ public sealed class EpicGamesDetectorTests : IDisposable
         Assert.False(detector.CanReconcile);
         Assert.Contains(detector.Warnings, w => w.Contains("Unsupported Epic catalog cache format", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task DetectGamesAsync_Eglv2IncompleteWithAbsentFiles_AllowsReconciliationAndReturnsUninstalled()
+    {
+        var emptyDir = DirectoryAt("Games", "RemovedEmpty");
+        var missingDir = Path.Combine(_root, "Games", "RemovedMissing");
+        var installedDir = DirectoryAt("Games", "StillInstalled");
+        File.WriteAllBytes(Path.Combine(installedDir, "game.exe"), [1]);
+
+        WriteV2Catalog(
+            new
+            {
+                id = "abzu-id",
+                title = "ABZÛ",
+                @namespace = "ns-abzu",
+                categories = new[] { new { path = "games" } }
+            },
+            new
+            {
+                id = "aer-id",
+                title = "AER Memories of Old",
+                @namespace = "ns-aer",
+                categories = new[] { new { path = "games" } }
+            },
+            new
+            {
+                id = "among-us-id",
+                title = "Among Us",
+                @namespace = "ns-among",
+                categories = new[] { new { path = "games" } }
+            },
+            new
+            {
+                id = "kept-id",
+                title = "Still Installed",
+                @namespace = "ns-kept",
+                categories = new[] { new { path = "games" } }
+            }
+        );
+
+        WriteJournal(
+            JsonSerializer.Serialize(new { version = 1 }),
+            JsonSerializer.Serialize(new
+            {
+                installationId = "inst-missing",
+                itemId = "abzu-id",
+                dir = missingDir,
+                launchExecutable = "abzu.exe",
+                complete = false
+            }),
+            JsonSerializer.Serialize(new
+            {
+                installationId = "inst-empty",
+                itemId = "aer-id",
+                dir = emptyDir,
+                launchExecutable = "aer.exe",
+                complete = false
+            }),
+            JsonSerializer.Serialize(new
+            {
+                installationId = "inst-nodir",
+                itemId = "among-us-id",
+                complete = false
+            }),
+            JsonSerializer.Serialize(new
+            {
+                installationId = "inst-kept",
+                itemId = "kept-id",
+                dir = installedDir,
+                launchExecutable = "game.exe",
+                complete = true
+            })
+        );
+
+        var detector = new EpicGamesDetector(includeUninstalled: true, dataPath: _root);
+        var games = await detector.DetectGamesAsync();
+
+        Assert.True(detector.CanReconcile);
+        Assert.Empty(detector.Warnings);
+        Assert.Equal(4, games.Count);
+        Assert.Contains(games, g => g.SourceId == "abzu-id" && !g.IsInstalled && g.IsOwned);
+        Assert.Contains(games, g => g.SourceId == "aer-id" && !g.IsInstalled && g.IsOwned);
+        Assert.Contains(games, g => g.SourceId == "among-us-id" && !g.IsInstalled && g.IsOwned);
+        Assert.Contains(games, g => g.SourceId == "kept-id" && g.IsInstalled);
+    }
+
+    [Fact]
+    public async Task DetectGamesAsync_Eglv2IncompleteWithInvalidPath_StillBlocksReconciliation()
+    {
+        WriteJournal(
+            JsonSerializer.Serialize(new { version = 1 }),
+            JsonSerializer.Serialize(new
+            {
+                installationId = "inst-relative",
+                itemId = "rel-1",
+                dir = "relative/path",
+                launchExecutable = "game.exe",
+                complete = false
+            })
+        );
+
+        var detector = new EpicGamesDetector(includeUninstalled: false, dataPath: _root);
+        var games = await detector.DetectGamesAsync();
+
+        Assert.Empty(games);
+        Assert.False(detector.CanReconcile);
+        Assert.Contains(detector.Warnings, w => w.Contains("incomplete", StringComparison.OrdinalIgnoreCase));
+    }
 }

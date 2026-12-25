@@ -156,7 +156,17 @@ public class EpicGamesDetector : DetectorStatus, IGameDetector
             var id = string.IsNullOrWhiteSpace(entry.ItemId) ? null : entry.ItemId;
             if (!entry.Complete)
             {
-                Warn($"Installation incomplete for {id ?? entry.ArtifactId ?? entry.InstallationId}. Confirm on a later scan.");
+                var label = id ?? entry.ArtifactId ?? entry.InstallationId;
+                // eglv2 retains incomplete entries in its append-only journal after uninstall.
+                // Only warn (blocking reconciliation) when installation files still exist or cannot be verified locally.
+                if (string.IsNullOrWhiteSpace(entry.Directory) ||
+                    IsMissingLocalDirectory(entry.Directory) ||
+                    IsEmptyLocalDirectory(entry.Directory))
+                {
+                    Notice($"Ignoring incomplete Epic entry {label}; installation files are absent.");
+                    continue;
+                }
+                Warn($"Installation incomplete for {label}. Confirm on a later scan.");
                 continue;
             }
             if (string.IsNullOrWhiteSpace(entry.Directory) || string.IsNullOrWhiteSpace(entry.LaunchExecutable) ||

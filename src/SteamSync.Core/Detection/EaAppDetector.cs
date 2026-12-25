@@ -54,33 +54,30 @@ public class EaAppDetector : DetectorStatus, IGameDetector
     {
         StartScan(cancellationToken);
         var gamesMap = new Dictionary<string, DetectedGame>(StringComparer.OrdinalIgnoreCase);
+        var idAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Scan Windows Registry for EA / Origin games (installed & uninstalled)
-        if (_dataPath == null) ScanRegistry(gamesMap, cancellationToken);
+        if (_dataPath == null) ScanRegistry(gamesMap, idAliases, cancellationToken);
 
         // 2. Scan EA Desktop (.json) and Origin (.mfst) manifests
-        ScanManifests(gamesMap, cancellationToken);
+        ScanManifests(gamesMap, idAliases, cancellationToken);
 
         // 3. Scan installerdata.xml across EA install directories & configured library
-        if (_dataPath == null) await ScanInstallerDataXmlAsync(gamesMap, cancellationToken);
+        await ScanInstallerDataXmlAsync(gamesMap, idAliases, cancellationToken);
 
         if (_includeUninstalled)
         {
-            if (_dataPath == null) await ScanLocalLogsAsync(gamesMap, cancellationToken);
-            ScanLicenseFiles(gamesMap, cancellationToken);
+            if (_dataPath == null) await ScanLocalLogsAsync(gamesMap, idAliases, cancellationToken);
+            ScanLicenseFiles(gamesMap, idAliases, cancellationToken);
         }
 
-        // Registry keys can just be a display name. Prefer exact product metadata for the same file.
-        var identified = gamesMap.Values.Where(g => g.IsInstalled && LauncherActions.IsEaId(g.SourceId))
-            .Select(g => g.ExePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var result = gamesMap.Values.Where(g => !g.SourceId.StartsWith("path:", StringComparison.OrdinalIgnoreCase)
-            || !identified.Contains(g.ExePath));
+        var result = DeduplicateGames(gamesMap.Values, idAliases);
         if (!_includeUninstalled)
         {
-            result = result.Where(g => g.IsInstalled);
+            result = result.Where(g => g.IsInstalled).ToList();
         }
 
-        return result.ToList();
+        return result;
     }
 
     // A missing path on a readable local volume is often left behind by an uninstaller.
@@ -95,16 +92,11 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         }
         catch (IOException ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
         {
-            try
+            if (IsMissingLocalDirectory(directory))
             {
-                var volume = new DriveInfo(Path.GetPathRoot(directory)!);
-                if (volume.DriveType == DriveType.Fixed && volume.IsReady && !IsRedirected(directory))
-                {
-                    Notice($"Ignoring missing EA registry path: {directory}");
-                    return false;
-                }
+                Notice($"Ignoring missing EA registry path: {directory}");
+                return false;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -115,22 +107,10 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         return false;
     }
 
-    private static bool IsRedirected(string directory)
-    {
-        var parent = new DirectoryInfo(directory).Parent;
-        while (parent != null)
-        {
-            try
-            {
-                if (File.GetAttributes(parent.FullName).HasFlag(FileAttributes.ReparsePoint)) return true;
-            }
-            catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
-            parent = parent.Parent;
-        }
-        return false;
-    }
-
-    private void ScanRegistry(Dictionary<string, DetectedGame> gamesMap, CancellationToken cancellationToken)
+    private void ScanRegistry(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        CancellationToken cancellationToken)
     {
         var originRegPaths = new[]
         {
@@ -167,7 +147,7 @@ public class EaAppDetector : DetectorStatus, IGameDetector
                         bool isInstalled = CheckRegistryInstall(installDir);
                         var exePath = isInstalled ? FindMainExecutable(installDir!) : null;
 
-                        AddOrUpdateGame(gamesMap, subKeyName, title, installDir, exePath, isInstalled);
+                        AddOrUpdateGame(gamesMap, idAliases, subKeyName, title, installDir, exePath, isInstalled);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -212,20 +192,13 @@ public class EaAppDetector : DetectorStatus, IGameDetector
                         if (gameKey == null) { Warn($"Missing registry key {subKeyName}"); continue; }
 
                         var displayName = (gameKey.GetValue("DisplayName") as string)
-                                          ?? (gameKey.GetValue("Title") as string)
-                                          ?? subKeyName;
+                                          ?? (gameKey.GetValue("Title") as string);
 
                         var installDir = (gameKey.GetValue("Install Dir") as string)
                                          ?? (gameKey.GetValue("InstallDir") as string)
                                          ?? (gameKey.GetValue("path") as string);
 
-                        var title = TitleSanitizer.Sanitize(displayName);
-                        if (string.IsNullOrWhiteSpace(title)) continue;
-
-                        bool isInstalled = CheckRegistryInstall(installDir);
-                        var exePath = isInstalled ? FindMainExecutable(installDir!) : null;
-
-                        AddOrUpdateGame(gamesMap, subKeyName, title, installDir, exePath, isInstalled);
+                        ProcessEaRegistryEntry(gamesMap, idAliases, subKeyName, displayName, installDir);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -240,7 +213,103 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         }
     }
 
-    private sealed record LocalManifest(string Id, string Title, string? Directory, bool Downloading);
+    private sealed record InstallerData(IReadOnlyList<string> ContentIds, string Title);
+
+    internal bool ProcessEaRegistryEntry(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        string subKeyName,
+        string? displayName,
+        string? installDir)
+    {
+        var fallbackTitle = TitleSanitizer.Sanitize(string.IsNullOrWhiteSpace(displayName) ? subKeyName : displayName);
+        var cleanDir = installDir?.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(fallbackTitle) || string.IsNullOrWhiteSpace(cleanDir) || !Path.IsPathFullyQualified(cleanDir))
+            return false;
+
+        // Classic/standalone EA titles write HKLM Electronic Arts / EA Games keys without EA App ownership.
+        // Require an EA App / Origin install marker inside a valid local install directory.
+        var xmlPath = Path.Combine(cleanDir, "__Installer", "installerdata.xml");
+        bool hasInstallerXml = File.Exists(xmlPath);
+        if (!hasInstallerXml && !HasEaClientMarker(cleanDir))
+            return false;
+
+        if (!CheckRegistryInstall(cleanDir))
+            return false;
+
+        var installerData = hasInstallerXml ? TryReadInstallerData(xmlPath) : null;
+        var exePath = FindMainExecutable(cleanDir);
+        var title = !string.IsNullOrWhiteSpace(installerData?.Title) ? installerData!.Title : fallbackTitle;
+        var id = (installerData != null ? RegisterAliases(installerData.ContentIds, idAliases) : null) ?? subKeyName;
+        AddOrUpdateGame(gamesMap, idAliases, id, title, cleanDir, exePath, true);
+        return true;
+    }
+
+    private static bool HasEaClientMarker(string installDir)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(installDir, "__Installer", "Cleanup.exe")) ||
+                   File.Exists(Path.Combine(installDir, "__Installer", "Touchup.exe")) ||
+                   File.Exists(Path.Combine(installDir, "Core", "Activation.dll")) ||
+                   File.Exists(Path.Combine(installDir, "Core", "Activation64.dll")) ||
+                   File.Exists(Path.Combine(installDir, "Core", "EACore.dll"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private InstallerData? TryReadInstallerData(string xmlPath)
+    {
+        try
+        {
+            return ParseInstallerDataXml(File.ReadAllText(xmlPath), allowMissingTitle: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Xml.XmlException)
+        {
+            Warn($"Error parsing installerdata.xml {xmlPath}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static InstallerData? ParseInstallerDataXml(string xmlContent, bool allowMissingTitle = false)
+    {
+        var xdoc = XDocument.Parse(xmlContent);
+        var root = xdoc.Root;
+        if (root == null) return null;
+
+        var contentIds = root.Descendants()
+            .Where(e => string.Equals(e.Name.LocalName, "contentID", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(e.Parent?.Name.LocalName, "contentIDs", StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Value?.Trim())
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var titles = root.Descendants()
+            .Where(e => string.Equals(e.Name.LocalName, "gameTitle", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(e.Parent?.Name.LocalName, "gameTitles", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        string? gameTitle = null;
+        if (titles.Count > 0)
+        {
+            var enTitle = titles.FirstOrDefault(t => string.Equals(
+                t.Attributes().FirstOrDefault(a => string.Equals(a.Name.LocalName, "locale", StringComparison.OrdinalIgnoreCase))?.Value,
+                "en_US", StringComparison.OrdinalIgnoreCase))?.Value;
+            gameTitle = enTitle ?? titles[0].Value;
+        }
+
+        var title = string.IsNullOrWhiteSpace(gameTitle) ? string.Empty : TitleSanitizer.Sanitize(gameTitle);
+        if (string.IsNullOrWhiteSpace(title) && (!allowMissingTitle || contentIds.Count == 0))
+            return null;
+        return new InstallerData(contentIds, title);
+    }
+
+    private sealed record LocalManifest(string Id, string Title, string? Directory, bool Downloading,
+        string? ContentId = null, string? SoftwareId = null);
 
     private static LocalManifest ReadLocalManifest(FileInfo file)
     {
@@ -251,13 +320,19 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         using var doc = JsonDocument.Parse(stream);
         string? Field(string key) => doc.RootElement.TryGetProperty(key, out var value) ? value.GetString() : null;
         var title = Field("displayName") ?? Field("DiplayName") ?? Field("title");
-        var id = Field("offerId") ?? Field("contentId") ?? Field("softwareId") ?? Path.GetFileNameWithoutExtension(file.Name);
+        var offerId = Field("offerId");
+        var contentId = Field("contentId");
+        var softwareId = Field("softwareId");
+        var id = offerId ?? contentId ?? softwareId ?? Path.GetFileNameWithoutExtension(file.Name);
         if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(id))
             throw new InvalidDataException("Missing product title or ID.");
-        return new(id, title, Field("baseInstallPath") ?? Field("installPath"), false);
+        return new(id, title, Field("baseInstallPath") ?? Field("installPath"), false, contentId, softwareId);
     }
 
-    private void ScanManifests(Dictionary<string, DetectedGame> gamesMap, CancellationToken cancellationToken)
+    private void ScanManifests(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        CancellationToken cancellationToken)
     {
         foreach (var basePath in _dataPath == null ? ManifestSearchPaths : new[] { Path.Combine(_dataPath, "InstallData") })
         {
@@ -273,19 +348,20 @@ public class EaAppDetector : DetectorStatus, IGameDetector
                     {
                         var manifest = Cache == null ? ReadLocalManifest(file) : Cache.Read(file, () => ReadLocalManifest(file));
                         var title = TitleSanitizer.Sanitize(manifest.Title);
-                        var id = EaContentIdResolver.ProductId(manifest.Id);
+                        var id = RegisterAliases([manifest.Id, manifest.ContentId, manifest.SoftwareId], idAliases)
+                                 ?? ResolveCanonicalId(manifest.Id, idAliases);
                         if (manifest.Downloading && LauncherActions.IsEaId(id))
                         {
                             if (!gamesMap.TryGetValue(id, out var existing) || !existing.IsInstalled)
                             {
-                                AddOrUpdateGame(gamesMap, id, title, null, null, false);
+                                AddOrUpdateGame(gamesMap, idAliases, id, title, null, null, false);
                                 if (gamesMap.TryGetValue(id, out var pending)) pending.IsInstalling = true;
                             }
                             continue;
                         }
                         bool installed = CheckInstall(manifest.Directory);
                         var exe = installed ? FindMainExecutable(manifest.Directory!) : null;
-                        AddOrUpdateGame(gamesMap, id, title, manifest.Directory, exe, installed);
+                        AddOrUpdateGame(gamesMap, idAliases, id, title, manifest.Directory, exe, installed);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -301,17 +377,22 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         }
     }
 
-    private async Task ScanInstallerDataXmlAsync(Dictionary<string, DetectedGame> gamesMap, CancellationToken cancellationToken)
+    private async Task ScanInstallerDataXmlAsync(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        CancellationToken cancellationToken)
     {
-        var directoriesToScan = new List<string>
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "EA Desktop", "InstallData"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EA Games"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Origin Games"),
-        };
+        var directoriesToScan = _dataPath == null
+            ? new List<string>
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "EA Desktop", "InstallData"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EA Games"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Origin Games"),
+            }
+            : new List<string> { Path.Combine(_dataPath, "InstallData") };
 
         // Extract configured EA download directory from user_*.ini if present
-        if (Directory.Exists(EaDesktopAppData))
+        if (_dataPath == null && Directory.Exists(EaDesktopAppData))
         {
             try
             {
@@ -349,29 +430,15 @@ public class EaAppDetector : DetectorStatus, IGameDetector
                     try
                     {
                         var xmlContent = await File.ReadAllTextAsync(xmlFile, cancellationToken);
-                        var xdoc = XDocument.Parse(xmlContent);
-                        var root = xdoc.Root;
-                        if (root == null) continue;
+                        var installerData = ParseInstallerDataXml(xmlContent);
+                        if (installerData == null) continue;
 
-                        var contentId = root.Element("contentIDs")?.Element("contentID")?.Value?.Trim();
-                        var titles = root.Element("gameTitles")?.Elements("gameTitle").ToList();
-                        
-                        string? gameTitle = null;
-                        if (titles != null && titles.Count > 0)
-                        {
-                            var enTitle = titles.FirstOrDefault(t => (string?)t.Attribute("locale") == "en_US")?.Value;
-                            gameTitle = enTitle ?? titles.First().Value;
-                        }
-
-                        if (string.IsNullOrWhiteSpace(gameTitle)) continue;
-
-                        var title = TitleSanitizer.Sanitize(gameTitle);
                         var gameDir = Directory.GetParent(xmlFile)?.Parent?.FullName;
                         bool isInstalled = CheckInstall(gameDir);
                         var exePath = isInstalled ? FindMainExecutable(gameDir!) : null;
 
-                        var id = !string.IsNullOrWhiteSpace(contentId) ? contentId : title;
-                        AddOrUpdateGame(gamesMap, id, title, gameDir, exePath, isInstalled);
+                        var id = RegisterAliases(installerData.ContentIds, idAliases) ?? installerData.Title;
+                        AddOrUpdateGame(gamesMap, idAliases, id, installerData.Title, gameDir, exePath, isInstalled);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -386,7 +453,10 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         }
     }
 
-    private void ScanLicenseFiles(Dictionary<string, DetectedGame> gamesMap, CancellationToken cancellationToken)
+    private void ScanLicenseFiles(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        CancellationToken cancellationToken)
     {
         var licenses = _dataPath == null ? LicensesPath : Path.Combine(_dataPath, "License");
         if (!Directory.Exists(licenses)) return;
@@ -400,13 +470,14 @@ public class EaAppDetector : DetectorStatus, IGameDetector
                 var contentId = Path.GetFileNameWithoutExtension(dlf);
                 if (string.IsNullOrWhiteSpace(contentId)) continue;
 
-                if (gamesMap.TryGetValue(contentId, out var existing))
+                var key = ResolveCanonicalId(contentId, idAliases);
+                if (gamesMap.TryGetValue(key, out var existing))
                 {
                     existing.IsOwned = true;
                 }
-                else if (EaContentIdResolver.KnownLicenseTitle(contentId) is { } title)
+                else if (EaContentIdResolver.KnownLicenseTitle(key) is { } title)
                 {
-                    AddOrUpdateGame(gamesMap, contentId, title, null, null, false);
+                    AddOrUpdateGame(gamesMap, idAliases, key, title, null, null, false);
                 }
                 else
                 {
@@ -420,7 +491,10 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         }
     }
 
-    private async Task ScanLocalLogsAsync(Dictionary<string, DetectedGame> gamesMap, CancellationToken cancellationToken)
+    private async Task ScanLocalLogsAsync(
+        Dictionary<string, DetectedGame> gamesMap,
+        Dictionary<string, string> idAliases,
+        CancellationToken cancellationToken)
     {
         var offerSlugMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -468,7 +542,7 @@ public class EaAppDetector : DetectorStatus, IGameDetector
             if (string.IsNullOrWhiteSpace(sanitizedTitle)) continue;
 
             // If game is not already detected from registry/manifests as installed
-            AddOrUpdateGame(gamesMap, offerId, sanitizedTitle, null, null, isInstalled: false);
+            AddOrUpdateGame(gamesMap, idAliases, offerId, sanitizedTitle, null, null, isInstalled: false);
         }
     }
 
@@ -591,8 +665,109 @@ public class EaAppDetector : DetectorStatus, IGameDetector
         return new LocalManifest(id, title, fields.GetValueOrDefault("dipinstallpath"), downloading);
     }
 
+    private static bool IsNumericContentId(string id) =>
+        !string.IsNullOrEmpty(id) &&
+        id.Split('_') is { Length: 1 or 2 } parts &&
+        parts[0].Length > 0 && parts[0].All(char.IsAsciiDigit);
+
+    private static string ResolveCanonicalId(string id, IReadOnlyDictionary<string, string> idAliases)
+    {
+        var current = EaContentIdResolver.ProductId(id);
+        for (int i = 0; i < 8 && idAliases.TryGetValue(current, out var mapped) &&
+            !string.Equals(mapped, current, StringComparison.OrdinalIgnoreCase); i++)
+        {
+            current = EaContentIdResolver.ProductId(mapped);
+        }
+        return current;
+    }
+
+    private static string? RegisterAliases(IEnumerable<string?> rawIds, Dictionary<string, string> idAliases)
+    {
+        var raw = rawIds.Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (raw.Count == 0) return null;
+
+        var shared = raw.FirstOrDefault(EaContentIdResolver.IsSharedLicenseOffer);
+        if (shared != null) return shared;
+
+        var mapped = raw.Select(EaContentIdResolver.ProductId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var canonical = mapped.FirstOrDefault(IsNumericContentId)
+            ?? mapped.FirstOrDefault(LauncherActions.IsEaId)
+            ?? mapped[0];
+        canonical = ResolveCanonicalId(canonical, idAliases);
+
+        foreach (var id in raw.Concat(mapped).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.Equals(id, canonical, StringComparison.OrdinalIgnoreCase) ||
+                EaContentIdResolver.IsSharedLicenseOffer(id))
+                continue;
+            idAliases.TryAdd(id, canonical);
+        }
+        return canonical;
+    }
+
+    internal static List<DetectedGame> DeduplicateGames(
+        IEnumerable<DetectedGame> rawGames,
+        IReadOnlyDictionary<string, string>? idAliases = null)
+    {
+        static string NormalizePath(string path)
+        {
+            var trimmed = Path.TrimEndingDirectorySeparator(path.Trim());
+            try { return Path.IsPathFullyQualified(trimmed) ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed)) : trimmed; }
+            catch (ArgumentException) { return trimmed; }
+        }
+
+        static IEnumerable<DetectedGame> OrderPreferred(IEnumerable<DetectedGame> items) =>
+            items.OrderByDescending(g => g.IsInstalled)
+                .ThenByDescending(g => g.IsInstalling)
+                .ThenByDescending(g => !g.SourceId.StartsWith("path:", StringComparison.OrdinalIgnoreCase) && LauncherActions.IsEaId(g.SourceId))
+                .ThenByDescending(g => IsNumericContentId(g.SourceId))
+                .ThenBy(g => g.SourceId, StringComparer.OrdinalIgnoreCase);
+
+        // 1. Collapse entries that resolve to the same canonical EA product ID via observed aliases.
+        var byCanonicalId = new List<DetectedGame>();
+        var idGroups = rawGames.GroupBy(g =>
+            idAliases == null || g.SourceId.StartsWith("path:", StringComparison.OrdinalIgnoreCase)
+                ? EaContentIdResolver.ProductId(g.SourceId)
+                : ResolveCanonicalId(g.SourceId, idAliases),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var group in idGroups)
+            byCanonicalId.Add(OrderPreferred(group).First());
+
+        // 2. Collapse installed entries that point to the exact same executable.
+        var byExe = new List<DetectedGame>();
+        var installedByExe = byCanonicalId
+            .Where(g => g.IsInstalled && !string.IsNullOrWhiteSpace(g.ExePath))
+            .GroupBy(g => NormalizePath(g.ExePath!), StringComparer.OrdinalIgnoreCase);
+        foreach (var group in installedByExe)
+            byExe.Add(OrderPreferred(group).First());
+        byExe.AddRange(byCanonicalId.Where(g => !g.IsInstalled || string.IsNullOrWhiteSpace(g.ExePath)));
+
+        // 3. Collapse duplicate uninstalled rows and any uninstalled entry duplicating an installed title.
+        var result = new List<DetectedGame>();
+        foreach (var group in byExe.GroupBy(g => GamePrioritizer.GetDuplicateKey(g.Title), StringComparer.Ordinal))
+        {
+            if (group.Key.Length == 0)
+            {
+                result.AddRange(group);
+                continue;
+            }
+            var installed = group.Where(g => g.IsInstalled).ToList();
+            if (installed.Count > 0)
+                result.AddRange(installed);
+            else
+                result.Add(OrderPreferred(group).First());
+        }
+        return result;
+    }
+
     private void AddOrUpdateGame(
         Dictionary<string, DetectedGame> gamesMap,
+        IReadOnlyDictionary<string, string> idAliases,
         string id,
         string title,
         string? installDir,
@@ -601,7 +776,7 @@ public class EaAppDetector : DetectorStatus, IGameDetector
     {
         if (string.IsNullOrWhiteSpace(title)) return;
 
-        var key = EaContentIdResolver.ProductId(id);
+        var key = ResolveCanonicalId(id, idAliases);
         if (!LauncherActions.IsEaId(key) && !string.IsNullOrWhiteSpace(installDir))
             key = "path:" + Path.TrimEndingDirectorySeparator(installDir);
         if (gamesMap.TryGetValue(key, out var existing) && (existing.IsInstalled || !isInstalled))

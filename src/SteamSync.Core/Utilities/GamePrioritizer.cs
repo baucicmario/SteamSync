@@ -82,12 +82,16 @@ public static partial class GamePrioritizer
         return normalizedOrder.Count;
     }
 
+    private static bool HasLaunchAction(DetectedGame game) =>
+        !string.IsNullOrWhiteSpace(game.ExePath) || !string.IsNullOrWhiteSpace(game.InstallExe);
+
     /// <summary>
     /// Chooses the single winning version from a duplicate group deterministically,
-    /// independent of discovery or load order.
+    /// independent of discovery or load order. Launchable copies always beat unlaunchable ones.
     /// </summary>
     public static DetectedGame SelectWinner(IEnumerable<DetectedGame> group, IReadOnlyList<string> normalizedOrder) =>
-        group.OrderBy(g => GetPriorityRank(g, normalizedOrder))
+        group.OrderByDescending(HasLaunchAction)
+            .ThenBy(g => GetPriorityRank(g, normalizedOrder))
             .ThenByDescending(g => g.IsInstalled)
             .ThenByDescending(g => g.IsInstalling)
             .ThenBy(PlatformOf, StringComparer.OrdinalIgnoreCase)
@@ -178,8 +182,8 @@ public static partial class GamePrioritizer
             var groupNew = members.Where(newGames.Contains).ToList();
             if (groupNew.Count == 0) continue;
 
-            // Preserve any existing selected game in the duplicate group and avoid adding a duplicate.
-            bool existingSelected = members.Any(g => !newGames.Contains(g) && g.IsSelected);
+            // Preserve any existing launchable selected game in the duplicate group and avoid adding a duplicate.
+            bool existingSelected = members.Any(g => !newGames.Contains(g) && g.IsSelected && HasLaunchAction(g));
             if (existingSelected)
             {
                 foreach (var game in groupNew) game.IsSelected = false;

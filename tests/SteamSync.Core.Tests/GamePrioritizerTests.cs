@@ -360,6 +360,44 @@ public sealed class GamePrioritizerTests : IDisposable
         Assert.Contains(ShortcutsVdfParser.Parse(File.ReadAllBytes(vdfPath)), s => s.AppName == "Assassin's Creed: Syndicate");
     }
 
+    [Fact]
+    public void UnlaunchableHigherPriorityEntryDoesNotBeatLaunchableCopy()
+    {
+        var eaBroken = Game("Need for Speed Carbon", "EA", "Need for Speed Carbon", installed: false, owned: true, selected: true);
+        eaBroken.ExePath = null;
+        eaBroken.InstallExe = null;
+        var customInstalled = Game("Need for Speed Carbon", "Custom", "custom-nfsc", installed: true, owned: true, selected: true);
+
+        var gogInstallable = Game("Control", "GOG", "12345", installed: false, owned: true, selected: false);
+        gogInstallable.ExePath = null;
+        gogInstallable.InstallExe = @"C:\Windows\explorer.exe";
+        var epicInstalled = Game("Control", "Epic", "epic-control", installed: true, owned: true, selected: false);
+
+        GamePrioritizer.ApplySelectAll([eaBroken, customInstalled, gogInstallable, epicInstalled], AppSettings.DefaultLauncherPriority);
+        Assert.False(eaBroken.IsSelected);
+        Assert.True(customInstalled.IsSelected);
+        Assert.True(gogInstallable.IsSelected);
+        Assert.False(epicInstalled.IsSelected);
+
+        eaBroken.IsSelected = true;
+        var changed = GamePrioritizer.ResolveSelectedDuplicates([eaBroken, customInstalled], AppSettings.DefaultLauncherPriority);
+        Assert.Same(eaBroken, Assert.Single(changed));
+        Assert.False(eaBroken.IsSelected);
+        Assert.True(customInstalled.IsSelected);
+
+        using var db = new SteamSyncDbContext(Path.Combine(_root.FullName, "steamsync.db"));
+        var repo = new GameRepository(db);
+        var existingEa = Game("Need for Speed Carbon", "EA", "Need for Speed Carbon", installed: false, owned: true, selected: true);
+        existingEa.ExePath = null;
+        existingEa.InstallExe = null;
+        repo.Reconcile([existingEa], ["EA"], prioritiseLaunchers: true, includeUninstalled: true);
+
+        var newCustom = Game("Need for Speed Carbon", "Custom", "custom-nfsc", installed: true, owned: true, selected: true);
+        repo.Reconcile([newCustom], ["Custom"], prioritiseLaunchers: true, launcherPriority: AppSettings.DefaultLauncherPriority, includeUninstalled: true);
+
+        Assert.True(repo.GetAll().Single(g => g.SourceId == "custom-nfsc").IsSelected);
+    }
+
     private sealed class ClosedSteam : ISteamProcess
     {
         public bool IsRunning() => false;
