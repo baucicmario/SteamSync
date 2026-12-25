@@ -59,3 +59,11 @@ dotnet run --project src/SteamSync.UI/SteamSync.UI.csproj -c Release  # manual o
 ## Approval Gates
 
 **Always ask before:** starting any `V2-*` stage, moving/deleting files, changing `TargetFramework`, changing NuGet packages, deleting deferred `*ExecutableGenerator.cs`, touching live Steam/launcher files, changing `settings.json` format/security, changing DB schema version, or running Git.
+
+## Git Push & Releases (When Authorized)
+
+Only run after explicit owner authorization (Hard Rule #2):
+1. Check `git status --short` and stage **explicit paths only** (no blind `git add -A`; never stage secrets, `.local-reports/`, `_ai/checkpoint.md`, or unrelated edits).
+2. Commit and push `master` **first by itself**: `git push origin master`. Commits to `master` do **not** trigger a release; only `v*` tags trigger [.github/workflows/release.yml](.github/workflows/release.yml).
+3. If publishing a release, check `git tag --list` and `git ls-remote --tags origin` first (never overwrite or force-move a published tag such as `v1.0.0`). Create and push an annotated `vMAJOR.MINOR.PATCH` tag in a **separate command after** `master` (`git tag -a vX.Y.Z -m "SteamSync vX.Y.Z"`, then `git push origin vX.Y.Z`); combining branch and tag pushes can make GitHub skip the tag trigger when `release.yml` changes.
+4. Check the Actions run and Release (`https://github.com/baucicmario/SteamSync/actions` and `/releases`, or the public GitHub REST API—do not assume `gh` is installed) and report the actual status honestly (`PASS`/`FAIL`/`NOT_VERIFIED`).
